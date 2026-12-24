@@ -7,7 +7,7 @@
 * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', sans-serif; }
 body { display: flex; height: 100vh; background: #1e1e1e; color: #fff; overflow: hidden; }
 #sidebar { width: 210px; flex: none; } #sidebar.hidden { display: none; } #menubar { width: 44px; flex: none; background: #111; border-right: 1px solid #2d2d2d; display: flex; flex-direction: column; align-items: center; padding-top: 12px; } #menu-btn { width: 34px; height: 34px; background: #262626; color: #fff; border: 1px solid #333; border-radius: 8px; cursor: pointer; font-size: 18px; } #sidebar { width: 210px; background: #171717; border-right: 1px solid #2d2d2d; display: flex; flex-direction: column; padding: 15px 10px; }
-.title { font-size: 16px; font-weight: bold; color: #d97757; margin-bottom: 15px; text-align: center; }
+.title-row { display: flex; align-items: center; gap: 8px; margin-bottom: 15px; } #menu-btn-float { display: none; position: fixed; top: 12px; left: 12px; z-index: 99; width: 34px; height: 34px; background: #262626; color: #fff; border: 1px solid #333; border-radius: 8px; cursor: pointer; font-size: 18px; } .title { font-size: 16px; font-weight: bold; color: #d97757; margin-bottom: 15px; text-align: center; }
 #account-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .acc-btn { display: flex; justify-content: space-between; align-items: center; background: #262626; border: 1px solid #333; color: #e0e0e0; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 14px; }
 .acc-btn:hover { background: #333; }
@@ -20,9 +20,8 @@ webview.active { display: flex; }
 </style>
 </head>
 <body>
-<div id="menubar"><button id="menu-btn" title="Accounts">☰</button></div>
 <div id="sidebar">
-  <div class="title">Claude Accounts</div>
+  <div class="title-row"><button id="menu-btn" title="Accounts">☰</button><div class="title">Claude Accounts</div></div>
   <div id="account-list"></div>
   <button id="add-btn">+ Add Account</button>
 </div>
@@ -46,7 +45,7 @@ function render() {
     btn.innerHTML = '<span>' + acc.name + '</span>' + (accounts.length > 1 ? '<span class="del-btn">✕</span>' : '');
     btn.onclick = (e) => {
       if (e.target.classList.contains('del-btn')) removeAccount(acc.id);
-      else { activeId = acc.id; render(); }
+      else { activeId = acc.id; render(); const sb2=document.getElementById('sidebar'), fl2=document.getElementById('menu-btn-float'); sb2.classList.add('hidden'); fl2.style.display='block'; }
     };
     btn.ondblclick = () => {
       const name = prompt('Account name', acc.name);
@@ -76,8 +75,9 @@ addBtn.onclick = () => {
   const newAcc = { id: 'acc_' + Date.now(), name: 'Claude ' + (accounts.length + 1) };
   accounts.push(newAcc); activeId = newAcc.id; saveAccounts(); render();
 };
-document.getElementById('menu-btn').onclick = () => document.getElementById('sidebar').classList.toggle('hidden');
+const sb=document.getElementById('sidebar'), fl=document.getElementById('menu-btn-float'); function toggleSb(){ sb.classList.toggle('hidden'); fl.style.display = sb.classList.contains('hidden') ? 'block' : 'none'; } document.getElementById('menu-btn').onclick = toggleSb; fl.onclick = toggleSb;
 render();
 </script>
+<button id="menu-btn-float" title="Accounts">☰</button>
 </body>
 </html>
