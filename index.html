@@ -31,8 +31,14 @@ body.sidebar-hidden #top-header { padding-left: 58px; }
 .nav-btn { padding: 7px 10px; background: #1a1a1a; color: #d4d4d4; border: 1px solid #262626; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .nav-btn:hover { background: #262626; }
 #views-container { flex: 1; position: relative; background: #0a0a0a; }
-webview { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: none; }
-webview.active { display: flex; }
+webview { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; visibility: hidden; opacity: 0; pointer-events: none; z-index: 0; }
+webview.active { visibility: visible; opacity: 1; pointer-events: auto; z-index: 1; }
+.load-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #404040; }
+.load-dot.loading { background: #facc15; animation: pulse 1s infinite; }
+.load-dot.ready { background: #4ade80; }
+@keyframes pulse { 50% { opacity: .35; } }
+#loading-overlay { position: absolute; inset: 0; z-index: 2; display: none; align-items: center; justify-content: center; background: #0a0a0a; color: #a3a3a3; font-size: 15px; }
+#loading-overlay.show { display: flex; }
 </style>
 </head>
 <body>
@@ -45,12 +51,12 @@ webview.active { display: flex; }
   <div id="top-header">
     <div id="account-label"></div>
     <div id="nav-row">
-      <button class="nav-btn" id="nav-back" title="Back">&larr; Back</button>
-      <button class="nav-btn" id="nav-reload" title="Reload">&#8635; Reload</button>
-      <button class="nav-btn" id="nav-home" title="Home">&#8962; Home</button>
+      <button class="nav-btn" id="nav-back" title="Back">&larr;</button>
+      <button class="nav-btn" id="nav-reload" title="Reload">&#8635;</button>
+      <button class="nav-btn" id="nav-home" title="Home">&#8962;</button>
     </div>
   </div>
-  <div id="views-container"></div>
+  <div id="views-container"><div id="loading-overlay">Load hocche...</div></div>
 </div>
 <button id="menu-btn-float" title="Accounts">&#9776;</button>
 <script>
@@ -61,6 +67,8 @@ const sidebarEl = document.getElementById('sidebar');
 const menuBtn = document.getElementById('menu-btn');
 const menuBtnFloat = document.getElementById('menu-btn-float');
 const accountLabelEl = document.getElementById('account-label');
+const loadingOverlay = document.getElementById('loading-overlay');
+const loadState = {};
 let accounts = null;
 try { accounts = JSON.parse(localStorage.getItem('claude_accounts')); } catch (e) {}
 if (!Array.isArray(accounts) || !accounts.length) accounts = [
@@ -89,18 +97,30 @@ function ensureWebview(acc) {
     webview.src = 'https://claude.ai';
     webview.setAttribute('partition', 'persist:' + acc.id);
     webview.setAttribute('allowpopups', '');
+    loadState[acc.id] = 'loading';
+    webview.addEventListener('did-finish-load', () => { loadState[acc.id] = 'ready'; renderAccounts(); updateOverlay(); });
+    webview.addEventListener('did-fail-load', () => { loadState[acc.id] = 'ready'; renderAccounts(); updateOverlay(); });
     viewsContainer.appendChild(webview);
   }
   return webview;
 }
+function updateOverlay() {
+  loadingOverlay.classList.toggle('show', loadState[activeId] !== 'ready');
+}
+function preloadAll() {
+  const ordered = accounts.slice().sort((a, b) => (b.id === activeId) - (a.id === activeId));
+  ordered.forEach((acc, i) => setTimeout(() => ensureWebview(acc), i * 250));
+}
 function openAccount(id, hideSidebar) {
   setActive(id);
+  ensureWebview(activeAccount());
   accounts.forEach(acc => {
-    const webview = ensureWebview(acc);
-    webview.className = acc.id === activeId ? 'active' : '';
+    const webview = document.getElementById('view_' + acc.id);
+    if (webview) webview.className = acc.id === activeId ? 'active' : '';
   });
   const acc = activeAccount();
   accountLabelEl.textContent = acc ? acc.name : '';
+  updateOverlay();
   renderAccounts();
   if (hideSidebar) setSidebar(true);
 }
@@ -110,7 +130,7 @@ function renderAccounts() {
     const btn = document.createElement('div');
     btn.className = 'acc-btn' + (acc.id === activeId ? ' active' : '');
     btn.title = 'Double click kore rename';
-    btn.innerHTML = '<span class="acc-name">' + esc(acc.name) + '</span>' +
+    btn.innerHTML = '<span class="load-dot ' + (loadState[acc.id] || 'loading') + '"></span><span class="acc-name">' + esc(acc.name) + '</span>' +
       '<button class="del-btn" title="Account delete">' +
       '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5"/></svg>' +
       '</button>';
@@ -129,7 +149,7 @@ function renderAccounts() {
       e.stopPropagation();
       if (!confirm('"' + acc.name + '" account delete korba?')) return;
       const webview = document.getElementById('view_' + acc.id);
-      if (webview) webview.remove();
+      if (webview) webview.remove(); delete loadState[acc.id];
       accounts = accounts.filter(a => a.id !== acc.id);
       if (!accounts.length) accounts = [{ id: 'acc_' + Date.now(), name: 'Claude 1' }];
       saveAccounts();
@@ -159,6 +179,7 @@ document.getElementById('nav-home').addEventListener('click', () => {
   if (w) w.src = 'https://claude.ai';
 });
 saveAccounts();
+preloadAll();
 openAccount(activeId, false);
 </script>
 </body>
