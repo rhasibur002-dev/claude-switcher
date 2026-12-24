@@ -31,6 +31,7 @@ webview.active { display: flex; }
 #chat-pane.show { display: flex; }
 #top-header { transition: padding-left .15s; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid #262626; background: #141414; flex: none; }
 #top-header .who { font-weight: bold; color: #e5e5e5; }
+#header-right { display: flex; justify-content: flex-end; }
 #account-label { text-align: center; white-space: nowrap; font-size: 15px; }
 #service-row { display: flex; gap: 6px; justify-content: flex-start; align-items: center; flex-wrap: wrap; }
 #nav-row { display: flex; gap: 6px; margin-left: 10px; }
@@ -95,7 +96,7 @@ webview.active { display: flex; }
       </div>
     </div>
     <div id="account-label"><span>Account:</span> <span class="who" id="chat-who"></span></div>
-    <span></span>
+    <div id="header-right"><button class="small-btn" id="new-chat-btn" title="New chat">+ New chat</button></div>
   </div>
   <div id="chat-pane">
     <div id="messages"></div>
@@ -436,74 +437,181 @@ function waitReady(id, timeoutMs) {
 
 // Runs inside the account's claude.ai webview, using its logged-in session.
 // Best effort against claude.ai internal API. Streams chunks via console.log.
+// Session continuity: parent_message_uuid must be the last message of the
+// saved conversation, never the root uuid except for a brand new chat.
+// The last uuid is recovered three ways, in order of trust, the
+// conversation endpoint leaf before sending, uuids seen in stream events,
+// and the conversation endpoint leaf again after the reply finishes.
 function injectedSend(prompt, savedConv) {
   return `
   (async () => {
     const prompt = ${JSON.stringify(prompt)};
     const saved = ${JSON.stringify(savedConv || null)};
+    const ROOT = '00000000-0000-4000-8000-000000000000';
+    let org = saved && saved.org;
+    let conv = saved && saved.conv;
+    function uuidLike(v) {
+      return typeof v === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v) &&
+        v.toLowerCase() !== ROOT;
+    }
     async function req(url, opts) {
       const r = await fetch(url, Object.assign({ credentials: 'include', headers: { 'Content-Type': 'application/json' } }, opts || {}));
       if (!r.ok) {
         let body = '';
         try { body = (await r.text()).slice(0, 300); } catch (e) {}
-        throw new Error('HTTP ' + r.status + ' ' + url + ' ' + body);
+        const err = new Error('HTTP ' + r.status + ' ' + url + ' ' + body);
+        err.status = r.status;
+        throw err;
       }
       return r;
     }
-    let org = saved && saved.org;
-    let conv = saved && saved.conv;
-    if (!org) {
-      const orgs = await (await req('/api/organizations')).json();
-      if (!Array.isArray(orgs) || !orgs.length) throw new Error('No organization found. Account login ache kina Web mode e check koro.');
-      const chatOrg = orgs.find(o => (o.capabilities || []).includes('chat')) || orgs[0];
-      org = chatOrg.uuid;
+    // Last message uuid of a conversation, from whichever field shape the
+    // endpoint returns, current_leaf_message_uuid, a leaf object, or the
+    // final entry of chat_messages / messages.
+    async function fetchLeaf() {
+      const j = await (await req('/api/organizations/' + org + '/chat_conversations/' + conv)).json();
+      if (uuidLike(j.current_leaf_message_uuid)) return j.current_leaf_message_uuid;
+      if (j.current_leaf_message && uuidLike(j.current_leaf_message.uuid)) return j.current_leaf_message.uuid;
+      const msgs = Array.isArray(j.chat_messages) ? j.chat_messages
+        : (Array.isArray(j.messages) ? j.messages : []);
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (m && uuidLike(m.uuid)) return m.uuid;
+        if (m && uuidLike(m.id)) return m.id;
+      }
+      return null;
     }
-    if (!conv) {
-      conv = crypto.randomUUID();
-      await req('/api/organizations/' + org + '/chat_conversations', {
-        method: 'POST',
-        body: JSON.stringify({ uuid: conv, name: '' })
-      });
-    }
-    const res = await req('/api/organizations/' + org + '/chat_conversations/' + conv + '/completion', {
-      method: 'POST',
-      body: JSON.stringify({
-        prompt: prompt,
-        parent_message_uuid: '00000000-0000-4000-8000-000000000000',
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Dhaka',
-        attachments: [],
-        files: [],
-        rendering_mode: 'messages'
-      })
-    });
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '', full = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\\n');
-      buf = lines.pop();
-      for (const line of lines) {
-        const t = line.trim();
-        if (!t.startsWith('data:')) continue;
-        const data = t.slice(5).trim();
-        if (!data || data === '[DONE]') continue;
+    try {
+      if (!org) {
+        const orgs = await (await req('/api/organizations')).json();
+        if (!Array.isArray(orgs) || !orgs.length) throw new Error('No organization found. Account login ache kina Web mode e check koro.');
+        const chatOrg = orgs.find(o => (o.capabilities || []).includes('chat')) || orgs[0];
+        org = chatOrg.uuid;
+      }
+      let parent = ROOT;
+      if (!conv) {
+        conv = crypto.randomUUID();
+        await req('/api/organizations/' + org + '/chat_conversations', {
+          method: 'POST',
+          body: JSON.stringify({ uuid: conv, name: '' })
+        });
+      } else {
+        // Existing session, parent is its last message. The endpoint leaf
+        // is freshest, the uuid saved from the previous reply is fallback,
+        // root only if the conversation is still empty.
         try {
-          const j = JSON.parse(data);
-          let chunk = '';
-          if (typeof j.completion === 'string') chunk = j.completion;
-          else if (j.delta && typeof j.delta.text === 'string') chunk = j.delta.text;
-          else if (j.type === 'content_block_delta' && j.delta && j.delta.text) chunk = j.delta.text;
-          else if (j.error) throw new Error(JSON.stringify(j.error).slice(0, 300));
-          if (chunk) { full += chunk; console.log('__CLAUDE_CHUNK__' + JSON.stringify(chunk)); }
+          parent = (await fetchLeaf()) || (uuidLike(saved.last) ? saved.last : ROOT);
         } catch (e) {
-          if (e && e.message && e.message.indexOf('{') === 0) throw e;
+          if (e && e.status === 404) throw new Error('__CONV_INVALID__ saved conversation paoa jay ni (HTTP 404)');
+          parent = uuidLike(saved.last) ? saved.last : ROOT;
         }
       }
+
+      async function doCompletion(parentUuid) {
+        const res = await req('/api/organizations/' + org + '/chat_conversations/' + conv + '/completion', {
+          method: 'POST',
+          body: JSON.stringify({
+            prompt: prompt,
+            parent_message_uuid: parentUuid,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Dhaka',
+            attachments: [],
+            files: [],
+            rendering_mode: 'messages'
+          })
+        });
+        let lastAny = null, lastAssistant = null;
+        function note(v, isAssistant) {
+          if (!uuidLike(v)) return;
+          lastAny = v;
+          if (isAssistant) lastAssistant = v;
+        }
+        // Generic scan of a stream event for message uuids, whatever the
+        // current event shape is. Only objects that look like messages
+        // count, so conversation or organization uuids are not mistaken
+        // for the leaf message.
+        function scan(obj, depth, assistantCtx) {
+          if (!obj || typeof obj !== 'object' || depth > 6) return;
+          if (Array.isArray(obj)) { obj.forEach(o => scan(o, depth + 1, assistantCtx)); return; }
+          const role = obj.sender || obj.role;
+          const isAssistant = assistantCtx || role === 'assistant';
+          if (uuidLike(obj.current_leaf_message_uuid)) note(obj.current_leaf_message_uuid, true);
+          if (uuidLike(obj.assistant_message_uuid)) note(obj.assistant_message_uuid, true);
+          if (uuidLike(obj.human_message_uuid)) note(obj.human_message_uuid, false);
+          if (uuidLike(obj.message_uuid)) note(obj.message_uuid, isAssistant);
+          if (uuidLike(obj.chat_message_uuid)) note(obj.chat_message_uuid, isAssistant);
+          const looksLikeMessage = role || obj.parent_message_uuid !== undefined ||
+            obj.type === 'message' || typeof obj.text === 'string' ||
+            typeof obj.completion === 'string' || Array.isArray(obj.content);
+          if (looksLikeMessage) {
+            if (uuidLike(obj.uuid)) note(obj.uuid, isAssistant);
+            else if (uuidLike(obj.id)) note(obj.id, isAssistant);
+          }
+          Object.keys(obj).forEach(k => {
+            if (k === 'organization' || k === 'org') return;
+            const v = obj[k];
+            if (v && typeof v === 'object') scan(v, depth + 1, isAssistant || k === 'message' || k === 'chat_message');
+          });
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '', full = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split('\\n');
+          buf = lines.pop();
+          for (const line of lines) {
+            const t = line.trim();
+            if (!t.startsWith('data:')) continue;
+            const data = t.slice(5).trim();
+            if (!data || data === '[DONE]') continue;
+            let j;
+            try { j = JSON.parse(data); } catch (e) { continue; }
+            scan(j, 0, false);
+            let chunk = '';
+            if (typeof j.completion === 'string') chunk = j.completion;
+            else if (j.delta && typeof j.delta.text === 'string') chunk = j.delta.text;
+            else if (j.type === 'content_block_delta' && j.delta && j.delta.text) chunk = j.delta.text;
+            else if (j.error) throw new Error(JSON.stringify(j.error).slice(0, 300));
+            if (chunk) { full += chunk; console.log('__CLAUDE_CHUNK__' + JSON.stringify(chunk)); }
+          }
+        }
+        return { text: full, lastAny: lastAny, lastAssistant: lastAssistant };
+      }
+
+      let out;
+      try {
+        out = await doCompletion(parent);
+      } catch (e) {
+        // Parent uuid rejected. Do not retry from root, that would silently
+        // drop the session context. Re-read the real leaf and retry once
+        // only if it is a different message.
+        const msg = String(e && e.message || e);
+        const parentProblem = parent !== ROOT &&
+          /parent_message_uuid|parent message|invalid parent/i.test(msg);
+        if (!parentProblem) throw e;
+        let leaf = null;
+        try { leaf = await fetchLeaf(); } catch (e2) {}
+        if (!leaf || leaf === parent) throw e;
+        parent = leaf;
+        out = await doCompletion(parent);
+      }
+      // Freshest leaf after the reply, stream uuids as fallback, then the
+      // parent we sent from so continuity at least does not regress.
+      let last = null;
+      try { last = await fetchLeaf(); } catch (e) {}
+      if (!last) last = out.lastAssistant || out.lastAny || (parent !== ROOT ? parent : null);
+      return { org: org, conv: conv, text: out.text, last: last };
+    } catch (e) {
+      // Carry org/conv out with the error so the caller can still save a
+      // newly created conversation instead of orphaning the session.
+      if (org && conv && e && e.message && e.message.indexOf('__CONV_INVALID__') !== 0) {
+        e.message += ' __CONV__' + org + '|' + conv;
+      }
+      throw e;
     }
-    return { org: org, conv: conv, text: full };
   })()`;
 }
 
@@ -623,27 +731,77 @@ async function sendMessage() {
     const ready = await waitReady(acc.id, 20000);
     if (!ready) throw new Error('Claude page load hote deri hocche. Web mode e giye login/load check kore abar try koro.');
     webview.addEventListener('console-message', onConsole);
-    const result = await webview.executeJavaScript(injectedSend(prompt, saved));
+    let result;
+    try {
+      result = await webview.executeJavaScript(injectedSend(prompt, saved));
+    } catch (err1) {
+      const m1 = String(err1 && err1.message || err1);
+      const invalidConv = saved && /__CONV_INVALID__|HTTP 404[^]*chat_conversations|conversation[^]*(not found|invalid|does not exist)/i.test(m1);
+      if (!invalidConv) throw err1;
+      // Saved session is really gone, drop it and retry once as a fresh
+      // conversation with recent screen history as context.
+      delete convs[acc.id]; saveConvs();
+      streamed = ''; liveText.textContent = '...';
+      const prior = history.slice(0, -1).slice(-20);
+      const ctx = prior.length
+        ? 'Ager kotha (context):\n\n' + prior.map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + m.text).join('\n\n') + '\n\n---\n\nUser: ' + text
+        : text;
+      statusEl.textContent = 'Ager session paoa jay ni, notun session e pathano hocche...';
+      result = await webview.executeJavaScript(injectedSend(ctx, null));
+    }
+    // Save the session even if the reply text is empty, otherwise a newly
+    // created conversation would be orphaned and the next message would
+    // start yet another session.
+    if (result && result.org && result.conv) {
+      convs[acc.id] = { org: result.org, conv: result.conv, last: result.last || undefined };
+      saveConvs();
+    }
     if (!result || !result.text) throw new Error('Claude theke kono answer ashe ni. Limit sesh ba login problem hote pare, Web mode e check koro.');
-    convs[acc.id] = { org: result.org, conv: result.conv };
-    saveConvs();
     history.push({ role: 'assistant', text: result.text, account: accLabel, ts: Date.now() });
     saveHistory(); renderMessages();
     statusEl.textContent = '';
   } catch (err) {
     live.remove();
-    const msg = 'Message pathano jay ni (' + accLabel + '): ' + (err && err.message ? err.message : String(err)) +
+    let rawMsg = String(err && err.message ? err.message : err);
+    // A conversation created before the failure is carried in the error,
+    // save it so the session continues instead of being orphaned.
+    const convMark = rawMsg.match(/__CONV__([^|\s]+)\|(\S+)/);
+    if (convMark) {
+      const prev = convs[acc.id];
+      convs[acc.id] = { org: convMark[1], conv: convMark[2], last: prev && prev.conv === convMark[2] ? prev.last : undefined };
+      saveConvs();
+      rawMsg = rawMsg.replace(/\s*__CONV__\S+/, '');
+    }
+    const msg = 'Message pathano jay ni (' + accLabel + '): ' + rawMsg +
       ' Limit sesh hole nije account bodle abar pathao, auto switch hobe na.';
     showError(msg);
     statusEl.textContent = '';
-    // Conversation may be stale, drop it so next try starts fresh on this account.
-    delete convs[acc.id]; saveConvs();
+    // Keep the saved session on limit, login and network errors so the
+    // next message continues it. Drop it only when the conversation
+    // itself is gone or invalid.
+    if (/__CONV_INVALID__|conversation[^]*(not found|invalid|does not exist)/i.test(rawMsg)) {
+      delete convs[acc.id]; saveConvs();
+    }
   } finally {
     if (webview) webview.removeEventListener('console-message', onConsole);
     sending = false; sendBtn.disabled = false;
     inputEl.focus();
   }
 }
+
+// New chat: clears the screen history and only the active account's saved
+// conversation, so its next message starts a fresh session. Other
+// accounts keep their sessions.
+document.getElementById('new-chat-btn').onclick = () => {
+  if (sending) return;
+  if (!confirm('New chat shuru korba? Screen er history clear hobe, ar ei account er session notun kore shuru hobe.')) return;
+  history = [];
+  saveHistory(); renderMessages();
+  if (activeId) { delete convs[activeId]; saveConvs(); }
+  hideError(); clearReply();
+  statusEl.textContent = 'New chat, porer message theke notun session shuru hobe.';
+  inputEl.focus();
+};
 sendBtn.onclick = sendMessage;
 inputEl.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
