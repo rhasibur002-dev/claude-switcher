@@ -32,7 +32,10 @@ webview.active { display: flex; }
 #top-header { transition: padding-left .15s; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid #262626; background: #141414; flex: none; }
 #top-header .who { font-weight: bold; color: #e5e5e5; }
 #account-label { text-align: center; white-space: nowrap; font-size: 15px; }
-#service-row { display: flex; gap: 6px; justify-content: flex-start; }
+#service-row { display: flex; gap: 6px; justify-content: flex-start; align-items: center; flex-wrap: wrap; }
+#nav-row { display: flex; gap: 6px; margin-left: 10px; }
+.nav-btn { padding: 7px 10px; background: #1a1a1a; color: #d4d4d4; border: 1px solid #262626; border-radius: 8px; cursor: pointer; font-size: 13px; }
+.nav-btn:hover { background: #262626; }
 .service-btn { padding: 7px 14px; background: #1a1a1a; color: #a3a3a3; border: 1px solid #262626; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .service-btn:hover { background: #262626; }
 .service-btn.active { background: #e5e5e5; color: #0a0a0a; border-color: #e5e5e5; font-weight: bold; }
@@ -80,6 +83,11 @@ webview.active { display: flex; }
       <button class="service-btn" id="service-chatgpt">ChatGPT</button>
       <button class="service-btn" id="service-gemini">Gemini</button>
       <button class="service-btn" id="service-muse">Muse</button>
+      <div id="nav-row">
+        <button class="nav-btn" id="nav-back" title="Back">← Back</button>
+        <button class="nav-btn" id="nav-reload" title="Reload">↻ Reload</button>
+        <button class="nav-btn" id="nav-home" title="Home">⌂ Home</button>
+      </div>
     </div>
     <div id="account-label"><span>Account:</span> <span class="who" id="chat-who"></span></div>
     <span></span>
@@ -193,6 +201,34 @@ function setService(s) {
 });
 document.getElementById('mode-chat').onclick = () => { service = 'claude'; localStorage.setItem('active_service', 'claude'); setMode('chat'); };
 document.getElementById('mode-web').onclick = () => { service = 'claude'; localStorage.setItem('active_service', 'claude'); setMode('web'); };
+
+// Back / Reload / Home act on the currently visible webview only.
+function currentWebview() {
+  if (!activeId) return null;
+  if (service !== 'claude') return document.getElementById('svc_' + service + '_' + activeId);
+  if (mode !== 'web') return null; // Claude Chat mode, no webview visible
+  return document.getElementById('view_' + activeId);
+}
+document.getElementById('nav-back').onclick = () => {
+  const wv = currentWebview();
+  if (!wv) return;
+  try { if (wv.canGoBack()) wv.goBack(); } catch (e) {}
+};
+document.getElementById('nav-reload').onclick = () => {
+  const wv = currentWebview();
+  if (!wv) return;
+  try { wv.reload(); } catch (e) {}
+};
+document.getElementById('nav-home').onclick = () => {
+  if (service !== 'claude') ensureServiceView();
+  const wv = currentWebview();
+  if (!wv) return;
+  const home = service === 'claude' ? 'https://claude.ai' : SERVICES[service].url;
+  try {
+    if (typeof wv.loadURL === 'function') wv.loadURL(home);
+    else wv.src = home;
+  } catch (e) { try { wv.src = home; } catch (e2) {} }
+};
 
 let replyTo = null; // { who, text }
 const replyChipEl = document.getElementById('reply-chip');
