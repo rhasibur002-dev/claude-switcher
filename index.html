@@ -20,7 +20,16 @@ body { display: flex; height: 100vh; background: #0a0a0a; color: #ededed; overfl
 .acc-btn:hover { background: #262626; }
 .acc-btn.active { background: #e5e5e5; color: #0a0a0a; border-color: #e5e5e5; font-weight: bold; }
 .acc-btn.active .del-btn { color: #525252; }
-.del-btn { font-size: 12px; color: #ff6b6b; padding: 2px 6px; border-radius: 4px; }
+.acc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.acc-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acc-limit { font-size: 10px; font-weight: normal; color: #a3a3a3; line-height: 1.35; cursor: pointer; }
+.acc-btn.active .acc-limit { color: #404040; }
+.limit-row { display: flex; justify-content: space-between; gap: 4px; white-space: nowrap; }
+.limit-row .limit-reset { opacity: .75; overflow: hidden; text-overflow: ellipsis; }
+.limit-bar { height: 4px; border-radius: 2px; background: rgba(128,128,128,.28); overflow: hidden; margin-bottom: 2px; }
+.acc-btn.active .limit-bar { background: rgba(0,0,0,.18); }
+.limit-fill { height: 100%; border-radius: 2px; transition: width .4s; }
+.del-btn { font-size: 12px; color: #ff6b6b; padding: 2px 6px; border-radius: 4px; align-self: flex-start; }
 #add-btn { margin-top: 10px; padding: 10px; background: #141414; color: #ededed; border: 1px dashed #404040; border-radius: 8px; cursor: pointer; font-size: 14px; }
 #main { flex: 1; position: relative; display: flex; flex-direction: column; min-width: 0; }
 #views-container { flex: 1; position: relative; background: #0a0a0a; display: none; }
@@ -159,6 +168,8 @@ let history = JSON.parse(localStorage.getItem('claude_chat_history') || '[]');
 let convs = JSON.parse(localStorage.getItem('claude_convs') || '{}');
 let sending = false;
 const webviewReady = {};
+const limitState = {}; // acc.id -> { status: 'loading'|'ok'|'error', windows: [...] }
+const limitRefreshing = {};
 
 function setActive(id) { activeId = id; localStorage.setItem('claude_active_id', id); }
 function saveAccounts() { localStorage.setItem('claude_accounts', JSON.stringify(accounts)); }
@@ -469,14 +480,140 @@ function renderMessages() {
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
+
+// ---- Limit display (read only, never auto switches accounts) ----
+// LIMIT-PARSE-START
+function limitWindowValue(w) {
+  // Returns { remaining: 0..100, resetsAt: string|null } or null.
+  if (w == null) return null;
+  if (typeof w === 'number') w = { utilization: w };
+  if (typeof w !== 'object') return null;
+  const resetsAt = w.resets_at || w.reset_at || w.resetsAt || w.reset_time || w.reset || null;
+  const remFields = ['remaining_percent', 'percent_remaining', 'remaining_percentage'];
+  for (const f of remFields) {
+    if (typeof w[f] === 'number') return { remaining: Math.max(0, Math.min(100, w[f])), resetsAt: resetsAt };
+  }
+  if (typeof w.remaining === 'number' && w.remaining >= 0 && w.remaining <= 100 &&
+      typeof w.utilization !== 'number' && typeof w.used_percent !== 'number') {
+    return { remaining: w.remaining, resetsAt: resetsAt };
+  }
+  const fracFields = ['utilization_fraction', 'used_fraction', 'usage_fraction'];
+  for (const f of fracFields) {
+    if (typeof w[f] === 'number') return { remaining: Math.max(0, Math.min(100, 100 - w[f] * 100)), resetsAt: resetsAt };
+  }
+  // claude.ai /usage reports utilization as percent used, 0..100.
+  const usedFields = ['utilization', 'used_percent', 'percent_used', 'usage_percent', 'used_percentage', 'percent'];
+  for (const f of usedFields) {
+    if (typeof w[f] === 'number') return { remaining: Math.max(0, Math.min(100, 100 - w[f])), resetsAt: resetsAt };
+  }
+  return null;
+}
+function findLimitWindow(usage, aliases) {
+  if (!usage || typeof usage !== 'object') return null;
+  for (const a of aliases) if (usage[a] != null) return usage[a];
+  // Nested containers, e.g. { usage: { five_hour: ... } } or { limits: [...] }
+  for (const key of Object.keys(usage)) {
+    const v = usage[key];
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        if (item && typeof item === 'object') {
+          const name = String(item.name || item.type || item.window || item.key || '').toLowerCase();
+          if (aliases.some(a => name === a.toLowerCase())) return item;
+        }
+      }
+    } else if (v && typeof v === 'object') {
+      for (const a of aliases) if (v[a] != null) return v[a];
+    }
+  }
+  return null;
+}
+function parseUsage(usage) {
+  const defs = [
+    { label: '5h', aliases: ['five_hour', 'fiveHour', '5h', 'session', 'five_hours'] },
+    { label: '7d', aliases: ['seven_day', 'sevenDay', '7d', 'weekly', 'seven_days'] },
+    { label: '7d Opus', aliases: ['seven_day_opus', 'sevenDayOpus', 'opus'] },
+    { label: '7d Sonnet', aliases: ['seven_day_sonnet', 'sevenDaySonnet', 'sonnet'] }
+  ];
+  const out = [];
+  for (const d of defs) {
+    const v = limitWindowValue(findLimitWindow(usage, d.aliases));
+    if (v) out.push({ label: d.label, remaining: v.remaining, resetsAt: v.resetsAt });
+  }
+  return out;
+}
+function formatReset(resetsAt, label) {
+  if (!resetsAt) return '';
+  const d = new Date(resetsAt);
+  if (isNaN(d.getTime())) return '';
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (label === '5h') return time;
+  const day = d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  return day + ' ' + time;
+}
+function limitColor(remaining) {
+  if (remaining < 20) return '#f87171';
+  if (remaining < 50) return '#facc15';
+  return '#4ade80';
+}
+// LIMIT-PARSE-END
+function limitHtml(acc) {
+  const st = limitState[acc.id];
+  if (!st || st.status === 'loading') return '<div class="acc-limit" title="Limit refresh">limit load hocche...</div>';
+  if (st.status === 'error' || !st.windows || !st.windows.length) return '<div class="acc-limit" title="Limit refresh">limit jana jay ni ↻</div>';
+  return '<div class="acc-limit" title="Limit refresh">' + st.windows.map(w => {
+    const pct = Math.round(100 - w.remaining);
+    const reset = formatReset(w.resetsAt, w.label);
+    return '<div class="limit-row"><span>' + esc(w.label) + ' baki ' + pct + '%</span>' +
+      (reset ? '<span class="limit-reset">' + esc(reset) + '</span>' : '') + '</div>' +
+      '<div class="limit-bar"><div class="limit-fill" style="width:' + pct + '%;background:' + limitColor(w.remaining) + '"></div></div>';
+  }).join('') + '</div>';
+}
+function injectedLimit() {
+  return `
+  (async () => {
+    async function req(url) {
+      const r = await fetch(url, { credentials: 'include', headers: { 'Content-Type': 'application/json' } });
+      if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url);
+      return r.json();
+    }
+    const orgs = await req('/api/organizations');
+    if (!Array.isArray(orgs) || !orgs.length) throw new Error('No organization, login ache kina check koro');
+    const chatOrg = orgs.find(o => (o.capabilities || []).includes('chat')) || orgs[0];
+    const usage = await req('/api/organizations/' + chatOrg.uuid + '/usage');
+    return usage;
+  })()`;
+}
+async function refreshLimit(acc) {
+  if (!acc || limitRefreshing[acc.id]) return;
+  if (!accounts.some(a => a.id === acc.id)) return;
+  limitRefreshing[acc.id] = true;
+  if (!limitState[acc.id]) limitState[acc.id] = { status: 'loading', windows: [] };
+  try {
+    const ready = await waitReady(acc.id, 20000);
+    const webview = document.getElementById('view_' + acc.id);
+    if (!ready || !webview) throw new Error('webview ready na');
+    const usage = await webview.executeJavaScript(injectedLimit());
+    const windows = parseUsage(usage);
+    if (!windows.length) throw new Error('usage parse hoy ni');
+    limitState[acc.id] = { status: 'ok', windows: windows, ts: Date.now() };
+  } catch (e) {
+    limitState[acc.id] = { status: 'error', windows: [], ts: Date.now() };
+  } finally {
+    delete limitRefreshing[acc.id];
+    render();
+  }
+}
+function refreshAllLimits() { accounts.forEach(acc => refreshLimit(acc)); }
+
 function render() {
   accountListEl.innerHTML = '';
   accounts.forEach(acc => {
     const btn = document.createElement('div');
     btn.className = 'acc-btn' + (acc.id === activeId ? ' active' : '');
-    btn.innerHTML = '<span>' + esc(displayName(acc)) + '</span>' + (accounts.length > 1 ? '<span class="del-btn">✕</span>' : '');
+    btn.innerHTML = '<span class="acc-main"><span class="acc-name">' + esc(displayName(acc)) + '</span>' + limitHtml(acc) + '</span>' + (accounts.length > 1 ? '<span class="del-btn">✕</span>' : '');
     btn.onclick = (e) => {
-      if (e.target.classList.contains('del-btn')) { if (confirm(displayName(acc) + ' delete korba?')) removeAccount(acc.id); }
+      if (e.target.closest('.acc-limit')) { e.stopPropagation(); refreshLimit(acc); }
+      else if (e.target.classList.contains('del-btn')) { if (confirm(displayName(acc) + ' delete korba?')) removeAccount(acc.id); }
       else {
         setActive(acc.id); render(); setMode(mode);
         if (mode === 'web' || service !== 'claude') {
@@ -497,7 +634,7 @@ function render() {
       webview.src = 'https://claude.ai';
       webview.setAttribute('partition', 'persist:' + acc.id);
       webview.setAttribute('allowpopups', '');
-      webview.addEventListener('dom-ready', () => { webviewReady[acc.id] = true; });
+      webview.addEventListener('dom-ready', () => { webviewReady[acc.id] = true; refreshLimit(acc); });
       viewsContainer.appendChild(webview);
     }
     webview.className = acc.id === activeId ? 'active' : '';
@@ -512,12 +649,13 @@ function removeAccount(id) {
     if (sv) sv.remove();
   });
   delete convs[id]; saveConvs();
+  delete limitState[id];
   if (activeId === id) setActive(accounts[0] && accounts[0].id);
   saveAccounts(); render(); setMode(mode);
 }
 addBtn.onclick = () => {
   const newAcc = { id: 'acc_' + Date.now(), name: 'Claude ' + (accounts.length + 1) };
-  accounts.push(newAcc); setActive(newAcc.id); saveAccounts(); render(); setMode(mode);
+  accounts.push(newAcc); setActive(newAcc.id); saveAccounts(); render(); setMode(mode); refreshLimit(newAcc);
 };
 const sb = document.getElementById('sidebar'), fl = document.getElementById('menu-btn-float');
 function toggleSb() { sb.classList.toggle('hidden'); const h=sb.classList.contains('hidden'); fl.style.display = h ? 'block' : 'none'; document.getElementById('top-header').style.paddingLeft = h ? '58px' : '16px'; }
@@ -1197,6 +1335,7 @@ async function sendMessage() {
     if (webview) webview.removeEventListener('console-message', onConsole);
     sending = false; sendBtn.disabled = false;
     inputEl.focus();
+    setTimeout(() => refreshLimit(acc), 1500);
   }
 }
 
@@ -1221,6 +1360,8 @@ inputEl.addEventListener('keydown', (e) => {
 render();
 setMode(mode);
 renderMessages();
+refreshAllLimits();
+setInterval(refreshAllLimits, 5 * 60 * 1000);
 setTimeout(()=>{messagesEl.scrollTop=messagesEl.scrollHeight;},300); setTimeout(()=>{messagesEl.scrollTop=messagesEl.scrollHeight;},1200);
 </script>
 </body>
