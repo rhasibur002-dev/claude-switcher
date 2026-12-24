@@ -129,6 +129,17 @@ const SERVICES = {
 };
 let service = localStorage.getItem('active_service') || 'claude';
 if (service !== 'claude' && !SERVICES[service]) service = 'claude';
+const SERVICE_LABELS = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini', muse: 'Muse' };
+// Default slot names (Claude 1, ChatGPT 2, ...) are auto names and follow the
+// selected service by slot index. A user-renamed custom name is kept as-is
+// in every service.
+function isAutoName(name) { return !name || /^(Claude|ChatGPT|Gemini|Muse)\s+\d+$/i.test(String(name).trim()); }
+function displayName(acc) {
+  if (!acc) return '';
+  if (!isAutoName(acc.name)) return acc.name;
+  const idx = accounts.indexOf(acc);
+  return (SERVICE_LABELS[service] || 'Claude') + ' ' + (idx + 1);
+}
 let history = JSON.parse(localStorage.getItem('claude_chat_history') || '[]');
 let convs = JSON.parse(localStorage.getItem('claude_convs') || '{}');
 let sending = false;
@@ -169,7 +180,8 @@ function setMode(m) {
   viewsContainer.className = isClaude && m === 'web' ? 'show' : '';
   serviceContainer.className = isClaude ? '' : 'show';
   if (!isClaude) ensureServiceView();
-  whoEl.textContent = activeAccount() ? activeAccount().name : '';
+  whoEl.textContent = displayName(activeAccount());
+  render();
 }
 function setService(s) {
   service = s;
@@ -227,9 +239,9 @@ function render() {
   accounts.forEach(acc => {
     const btn = document.createElement('div');
     btn.className = 'acc-btn' + (acc.id === activeId ? ' active' : '');
-    btn.innerHTML = '<span>' + esc(acc.name) + '</span>' + (accounts.length > 1 ? '<span class="del-btn">✕</span>' : '');
+    btn.innerHTML = '<span>' + esc(displayName(acc)) + '</span>' + (accounts.length > 1 ? '<span class="del-btn">✕</span>' : '');
     btn.onclick = (e) => {
-      if (e.target.classList.contains('del-btn')) { if (confirm(acc.name + ' delete korba?')) removeAccount(acc.id); }
+      if (e.target.classList.contains('del-btn')) { if (confirm(displayName(acc) + ' delete korba?')) removeAccount(acc.id); }
       else {
         setActive(acc.id); render(); setMode(mode);
         if (mode === 'web' || service !== 'claude') {
@@ -239,7 +251,7 @@ function render() {
       }
     };
     btn.ondblclick = () => {
-      const name = prompt('Account name', acc.name);
+      const name = prompt('Account name', displayName(acc));
       if (name) { acc.name = name; saveAccounts(); render(); setMode(mode); }
     };
     accountListEl.appendChild(btn);
@@ -287,7 +299,7 @@ function showError(text) {
     const i = accounts.findIndex(a => a.id === activeId);
     const next = accounts[(i + 1) % accounts.length];
     setActive(next.id); render(); setMode(mode); hideError();
-    statusEl.textContent = 'Account bodle ' + next.name + ' kora holo. Ekhon abar message pathao.';
+    statusEl.textContent = 'Account bodle ' + displayName(next) + ' kora holo. Ekhon abar message pathao.';
     inputEl.focus();
   };
 }
@@ -435,12 +447,13 @@ async function sendMessage() {
     prompt = 'Ager kotha (context):\n\n' + recent + '\n\n---\n\nUser: ' + text;
   }
 
-  history.push({ role: 'user', text: text, account: acc.name, ts: Date.now() });
+  const accLabel = displayName(acc);
+  history.push({ role: 'user', text: text, account: accLabel, ts: Date.now() });
   saveHistory(); renderMessages();
 
   const live = document.createElement('div');
   live.className = 'msg assistant';
-  live.innerHTML = '<div class="meta">' + esc(acc.name) + '</div><span class="live-text">...</span>';
+  live.innerHTML = '<div class="meta">' + esc(accLabel) + '</div><span class="live-text">...</span>';
   messagesEl.appendChild(live);
   messagesEl.scrollTop = messagesEl.scrollHeight;
   const liveText = live.querySelector('.live-text');
@@ -457,7 +470,7 @@ async function sendMessage() {
       } catch (err) {}
     }
   };
-  statusEl.textContent = acc.name + ' diye pathano hocche...';
+  statusEl.textContent = accLabel + ' diye pathano hocche...';
   try {
     if (!webview) throw new Error('Webview paoa jay ni.');
     const ready = await waitReady(acc.id, 20000);
@@ -467,12 +480,12 @@ async function sendMessage() {
     if (!result || !result.text) throw new Error('Claude theke kono answer ashe ni. Limit sesh ba login problem hote pare, Web mode e check koro.');
     convs[acc.id] = { org: result.org, conv: result.conv };
     saveConvs();
-    history.push({ role: 'assistant', text: result.text, account: acc.name, ts: Date.now() });
+    history.push({ role: 'assistant', text: result.text, account: accLabel, ts: Date.now() });
     saveHistory(); renderMessages();
     statusEl.textContent = '';
   } catch (err) {
     live.remove();
-    const msg = 'Message pathano jay ni (' + acc.name + '): ' + (err && err.message ? err.message : String(err)) +
+    const msg = 'Message pathano jay ni (' + accLabel + '): ' + (err && err.message ? err.message : String(err)) +
       ' Limit sesh hole nije account bodle abar pathao, auto switch hobe na.';
     showError(msg);
     statusEl.textContent = '';
