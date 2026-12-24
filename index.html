@@ -836,6 +836,88 @@ function injectedSend(prompt, savedConv, uploadData) {
     async function fetchConversation() {
       return await (await req('/api/organizations/' + org + '/chat_conversations/' + conv + CONV_QS)).json();
     }
+    // Every visible block of an assistant message, text, thinking,
+    // tool progress and tool results, in stored order. The web UI shows
+    // all of these, so the chat bubble must too.
+    function toolProgress(name, input) {
+      const parts = ['\u{1F527} ' + (name || 'tool')];
+      if (input && typeof input === 'object') {
+        const keys = ['title','description','query','command','cmd','path','filepath','file_path','url','name','filename','file_name'];
+        keys.forEach(k => {
+          const v = input[k];
+          if (typeof v === 'string' && v.trim()) parts.push(v.trim().slice(0, 500));
+        });
+        ['filepaths','file_paths','paths','files'].forEach(k => {
+          const v = input[k];
+          if (Array.isArray(v) && v.length) parts.push(v.map(x => typeof x === 'string' ? x : (x && (x.path || x.filepath || x.name)) || '').filter(Boolean).join(', ').slice(0, 500));
+        });
+      }
+      return parts.join(' — ');
+    }
+    function blockText(b, depth) {
+      if (b == null || depth > 6) return '';
+      if (typeof b === 'string') return b;
+      if (Array.isArray(b)) return b.map(x => blockText(x, depth + 1)).filter(Boolean).join('\\n\\n');
+      if (typeof b !== 'object') return '';
+      const type = String(b.type || '').toLowerCase();
+      if (type === 'tool_use' || type === 'tool_call' || type === 'server_tool_use') {
+        return toolProgress(b.name, b.input);
+      }
+      if (type === 'tool_result' || type === 'tool_response') {
+        const inner = blockText(b.content, depth + 1) ||
+          blockText(b.display_content || b.displayContent, depth + 1) ||
+          (typeof b.text === 'string' ? b.text : '') ||
+          (typeof b.output === 'string' ? b.output : '');
+        return inner ? '\u21B3 ' + inner : '';
+      }
+      if (type.indexOf('thinking') !== -1) {
+        return b.thinking || b.summary || b.text || '';
+      }
+      if (type === 'text' || type === 'output_text' || type === 'markdown') {
+        return b.text || b.output_text || '';
+      }
+      if (/image|file|artifact|document|attachment/.test(type)) {
+        const nm = b.name || b.filename || b.file_name || b.title || (b.path ? baseName(b.path) : '');
+        return nm ? '\u{1F4CE} ' + nm : '';
+      }
+      if (Array.isArray(b.content) || (b.content && typeof b.content === 'object')) {
+        const inner = blockText(b.content, depth + 1);
+        if (inner) return inner;
+      }
+      if (typeof b.text === 'string' && b.text) return b.text;
+      if (typeof b.thinking === 'string' && b.thinking) return b.thinking;
+      if (typeof b.summary === 'string' && b.summary) return b.summary;
+      if (typeof b.output === 'string' && b.output) return b.output;
+      if (typeof b.result === 'string' && b.result) return b.result;
+      const dc = blockText(b.display_content || b.displayContent, depth + 1);
+      if (dc) return dc;
+      if (typeof b.content === 'string') return b.content;
+      return '';
+    }
+    function messageText(m) {
+      if (!m) return '';
+      if (Array.isArray(m.content)) {
+        const txt = blockText(m.content, 0);
+        if (txt) return txt;
+      }
+      if (typeof m.text === 'string' && m.text) return m.text;
+      if (typeof m.completion === 'string') return m.completion;
+      return blockText(m.content, 0);
+    }
+    // Newest assistant text after the parent we sent from, all blocks.
+    async function fetchSnapshot(parentUuid) {
+      const cj = await fetchConversation();
+      const msgs = Array.isArray(cj.chat_messages) ? cj.chat_messages : (Array.isArray(cj.messages) ? cj.messages : []);
+      const parentIdx = msgs.findIndex(m => m && (m.uuid === parentUuid || m.id === parentUuid));
+      for (let i = msgs.length - 1; i > parentIdx; i--) {
+        const m = msgs[i]; if (!m) continue;
+        if (m.uuid === parentUuid || m.id === parentUuid) continue;
+        const role = m.sender || m.role;
+        if (role && role !== 'assistant') continue;
+        return messageText(m);
+      }
+      return '';
+    }
     async function fetchLeaf() {
       const j = await fetchConversation();
       if (uuidLike(j.current_leaf_message_uuid)) return j.current_leaf_message_uuid;
@@ -995,31 +1077,38 @@ function injectedSend(prompt, savedConv, uploadData) {
         // events reach us, especially during long tool runs. Poll the
         // conversation and push the newest assistant text as snapshot.
         let pollStop = false;
+        let bestSnapshot = '';
+        function emitSnapshot(txt) {
+          if (!txt || txt === bestSnapshot) return;
+          if (txt.length >= bestSnapshot.length) bestSnapshot = txt;
+          console.log('__CLAUDE_SNAPSHOT__' + JSON.stringify(txt));
+        }
         (async () => {
           while (!pollStop) {
-            await new Promise(r => setTimeout(r, 3000));
+            await new Promise(r => setTimeout(r, 1000));
             if (pollStop) break;
-            try {
-              const cj = await fetchConversation();
-              const msgs = Array.isArray(cj.chat_messages) ? cj.chat_messages : (Array.isArray(cj.messages) ? cj.messages : []);
-              const parentIdx = msgs.findIndex(m => m && (m.uuid === parentUuid || m.id === parentUuid));
-              for (let i = msgs.length - 1; i > parentIdx; i--) {
-                const m = msgs[i]; if (!m) continue;
-                if (m.uuid === parentUuid || m.id === parentUuid) continue;
-                const role = m.sender || m.role;
-                if (role && role !== 'assistant') continue;
-                let txt = '';
-                if (typeof m.text === 'string') txt = m.text;
-                if (Array.isArray(m.content)) m.content.forEach(b => { if (b && typeof b.text === 'string') txt += b.text; });
-                if (txt) console.log('__CLAUDE_SNAPSHOT__' + JSON.stringify(txt));
-                break;
-              }
-            } catch (e) {}
+            try { emitSnapshot(await fetchSnapshot(parentUuid)); } catch (e) {}
           }
         })();
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
-        let buf = '', full = '';
+        let buf = '', full = '', legacyFull = '';
+        const streamBlocks = {}, streamOrder = [];
+        function assembledText() {
+          return streamOrder.map(k => streamBlocks[k]).filter(Boolean).join('\\n\\n');
+        }
+        function emitCandidate() {
+          const cand = [assembledText(), legacyFull, bestSnapshot]
+            .sort((a, b) => b.length - a.length)[0] || '';
+          if (cand && cand !== full) { full = cand; emitSnapshot(cand); }
+        }
+        function setStreamBlock(key, txt, append) {
+          if (!txt) return;
+          if (!(key in streamBlocks)) { streamBlocks[key] = ''; streamOrder.push(key); }
+          if (append) streamBlocks[key] += txt;
+          else if (txt.length >= streamBlocks[key].length) streamBlocks[key] = txt;
+          emitCandidate();
+        }
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -1059,6 +1148,16 @@ function injectedSend(prompt, savedConv, uploadData) {
             if (j.type === 'tool_use' || j.type === 'tool_call') {
               if (j.input && typeof j.input === 'object') applyToolInput(j.name, j.input);
             }
+            const blockKey = j.index != null ? 'i' + j.index : (cb && cb.id ? 'id' + cb.id : 'i0');
+            if (j.type === 'content_block_start' && cb) setStreamBlock(blockKey, blockText(cb, 0), false);
+            if (j.type === 'content_block_stop' && cb) setStreamBlock(blockKey, blockText(cb, 0), false);
+            if (j.delta && typeof j.delta.thinking === 'string') setStreamBlock(blockKey, j.delta.thinking, true);
+            if (j.delta && j.delta.type === 'input_json_delta') {
+              const tb0 = toolBlocks[blockKey];
+              if (tb0 && tb0.name) setStreamBlock(blockKey, toolProgress(tb0.name, tb0.input), false);
+            }
+            const msgObj = j.message || j.chat_message || null;
+            if (msgObj && Array.isArray(msgObj.content)) emitSnapshot(messageText(msgObj));
             let chunk = '';
             if (typeof j.completion === 'string') chunk = j.completion;
             else if (j.delta && typeof j.delta.text === 'string') chunk = j.delta.text;
@@ -1066,7 +1165,19 @@ function injectedSend(prompt, savedConv, uploadData) {
             else if (j.content_block && typeof j.content_block.text === 'string' && j.type === 'content_block_start') chunk = j.content_block.text;
             else if (typeof j.text === 'string' && /delta|chunk|message/.test(String(j.type||''))) chunk = j.text;
             else if (j.error) throw new Error(JSON.stringify(j.error).slice(0, 300));
-            if (chunk) { full += chunk; console.log('__CLAUDE_CHUNK__' + JSON.stringify(chunk)); }
+            if (chunk) {
+              if (j.delta && typeof j.delta.text === 'string') {
+                setStreamBlock(blockKey, chunk, true);
+              } else if (j.content_block && j.type === 'content_block_start') {
+                // already set from the block above
+              } else {
+                // completion-style events may be cumulative or delta
+                if (chunk.length > legacyFull.length && chunk.indexOf(legacyFull) === 0) legacyFull = chunk;
+                else legacyFull += chunk;
+                console.log('__CLAUDE_CHUNK__' + JSON.stringify(chunk));
+                emitCandidate();
+              }
+            }
           }
         }
         Object.keys(toolBlocks).forEach(k => {
@@ -1076,6 +1187,13 @@ function injectedSend(prompt, savedConv, uploadData) {
           }
         });
         pollStop = true;
+        // Final reconcile, the stored conversation is the complete record.
+        // Keep whichever is longest so nothing the web showed is lost.
+        try {
+          const snap = await fetchSnapshot(parentUuid);
+          if (snap && snap.length > full.length) { full = snap; emitSnapshot(snap); }
+        } catch (e) {}
+        if (bestSnapshot.length > full.length) full = bestSnapshot;
         return { text: full, lastAny: lastAny, lastAssistant: lastAssistant };
       }
 
@@ -1632,7 +1750,12 @@ async function sendMessage(programmatic) {
   };
   tickTimer();
   const timerId = setInterval(tickTimer, 500);
-  let streamed = '';
+  let streamed = '', chunkText = '', snapText = '';
+  function showStreamed() {
+    streamed = snapText.length >= chunkText.length ? snapText : chunkText;
+    if (streamed) liveText.innerHTML = renderRich(streamed);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
 
   const webview = document.getElementById('view_' + acc.id);
   const onConsole = (e) => {
@@ -1640,10 +1763,8 @@ async function sendMessage(programmatic) {
     if (msg.indexOf('__CLAUDE_SNAPSHOT__') === 0) {
       try {
         const snap = JSON.parse(msg.slice('__CLAUDE_SNAPSHOT__'.length));
-        if (typeof snap === 'string' && snap.length > streamed.length) {
-          streamed = snap;
-          liveText.innerHTML = renderRich(streamed);
-          messagesEl.scrollTop = messagesEl.scrollHeight;
+        if (typeof snap === 'string' && snap.length > snapText.length) {
+          snapText = snap; showStreamed();
         }
       } catch (err) {}
     }
@@ -1655,9 +1776,12 @@ async function sendMessage(programmatic) {
     }
     if (msg.indexOf('__CLAUDE_CHUNK__') === 0) {
       try {
-        streamed += JSON.parse(msg.slice('__CLAUDE_CHUNK__'.length));
-        liveText.innerHTML = renderRich(streamed);
-        messagesEl.scrollTop = messagesEl.scrollHeight;
+        const piece = JSON.parse(msg.slice('__CLAUDE_CHUNK__'.length));
+        if (typeof piece === 'string') {
+          if (piece.length > chunkText.length && piece.indexOf(chunkText) === 0) chunkText = piece;
+          else chunkText += piece;
+          showStreamed();
+        }
       } catch (err) {}
     }
   };
@@ -1695,7 +1819,7 @@ async function sendMessage(programmatic) {
       // Saved session is really gone, drop it and retry once as a fresh
       // conversation with recent screen history as context.
       delete convs[acc.id]; saveConvs();
-      streamed = ''; liveText.textContent = '...';
+      streamed = ''; chunkText = ''; snapText = ''; liveText.textContent = '...';
       const prior = history.slice(0, -1).slice(-20);
       const ctx = prior.length
         ? 'Ager kotha (context):\n\n' + prior.map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + m.text).join('\n\n') + '\n\n---\n\nUser: ' + text
@@ -1711,15 +1835,16 @@ async function sendMessage(programmatic) {
       saveConvs();
     }
     const resultArtifacts = result && Array.isArray(result.artifacts) ? result.artifacts : [];
-    if (!result || (!result.text && !resultArtifacts.length)) throw new Error('Claude theke kono answer ashe ni. Limit sesh ba login problem hote pare, Web mode e check koro.');
+    const finalText = result && result.text && result.text.length >= streamed.length ? result.text : streamed;
+    if (!result || (!finalText && !resultArtifacts.length)) throw new Error('Claude theke kono answer ashe ni. Limit sesh ba login problem hote pare, Web mode e check koro.');
     const storedArtifacts = resultArtifacts.map(a => {
       const c = Object.assign({}, a);
       if (c.content && c.content.length > 4000000) delete c.content;
       return c;
     });
-    history.push({ role: 'assistant', text: result.text || '', account: accLabel, ts: Date.now(), elapsed: Date.now() - sendStartedAt, artifacts: storedArtifacts.length ? storedArtifacts : undefined });
+    history.push({ role: 'assistant', text: finalText || '', account: accLabel, ts: Date.now(), elapsed: Date.now() - sendStartedAt, artifacts: storedArtifacts.length ? storedArtifacts : undefined });
     saveHistory(); renderMessages();
-    if (isLimitText(result.text) && !storedArtifacts.length) showHandoffPrompt(acc);
+    if (isLimitText(finalText) && !storedArtifacts.length) showHandoffPrompt(acc);
     const dbg = result.debug || {};
     statusEl.textContent = 'tools: ' + (dbg.toolsSent ? 'sent' : 'not sent') +
       (dbg.toolsFallback ? ' (rejected, fallback)' : '') +
