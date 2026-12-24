@@ -108,7 +108,7 @@ function updateOverlay() {
   loadingOverlay.classList.toggle('show', loadState[activeId] !== 'ready');
 }
 function preloadAll() {
-  const ordered = accounts.slice().sort((a, b) => (b.id === activeId) - (a.id === activeId));
+  const ordered = accounts;
   ordered.forEach((acc, i) => setTimeout(() => ensureWebview(acc), i * 250));
 }
 function openAccount(id, hideSidebar) {
