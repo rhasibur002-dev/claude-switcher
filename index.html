@@ -180,6 +180,7 @@ let history = JSON.parse(localStorage.getItem('claude_chat_history') || '[]');
 let convs = JSON.parse(localStorage.getItem('claude_convs') || '{}');
 let sending = false;
 const webviewReady = {};
+const webviewLoaded = {};
 const limitState = {}; // acc.id -> { status: 'loading'|'ok'|'error', windows: [...] }
 const limitRefreshing = {};
 
@@ -520,21 +521,27 @@ function limitWindowValue(w) {
   }
   return null;
 }
+function normLimitName(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
 function findLimitWindow(usage, aliases) {
   if (!usage || typeof usage !== 'object') return null;
   for (const a of aliases) if (usage[a] != null) return usage[a];
-  // Nested containers, e.g. { usage: { five_hour: ... } } or { limits: [...] }
-  for (const key of Object.keys(usage)) {
-    const v = usage[key];
+  const wanted = aliases.map(normLimitName);
+  const containers = Array.isArray(usage) ? [usage] : Object.keys(usage).map(k => usage[k]);
+  for (const v of containers) {
     if (Array.isArray(v)) {
       for (const item of v) {
         if (item && typeof item === 'object') {
-          const name = String(item.name || item.type || item.window || item.key || '').toLowerCase();
-          if (aliases.some(a => name === a.toLowerCase())) return item;
+          const raw = item.name || item.type || item.window || item.key || item.limit_type ||
+            item.window_type || item.period || item.duration || item.label || item.title || item.id || '';
+          const name = normLimitName(raw);
+          if (name && wanted.some(w => name === w || name.indexOf(w) !== -1)) return item;
         }
       }
     } else if (v && typeof v === 'object') {
       for (const a of aliases) if (v[a] != null) return v[a];
+      for (const k of Object.keys(v)) {
+        if (v[k] != null && wanted.indexOf(normLimitName(k)) !== -1) return v[k];
+      }
     }
   }
   return null;
@@ -550,6 +557,26 @@ function parseUsage(usage) {
   for (const d of defs) {
     const v = limitWindowValue(findLimitWindow(usage, d.aliases));
     if (v) out.push({ label: d.label, remaining: v.remaining, resetsAt: v.resetsAt });
+  }
+  if (out.length) return out;
+  // Windows were null or missing, fall back to limits[] percent entries.
+  const lists = [];
+  if (Array.isArray(usage)) lists.push(usage);
+  else if (usage && typeof usage === 'object') {
+    for (const k of Object.keys(usage)) if (Array.isArray(usage[k])) lists.push(usage[k]);
+  }
+  for (const list of lists) {
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const v = limitWindowValue(item);
+      if (!v) continue;
+      const raw = String(item.name || item.type || item.window || item.key || item.limit_type ||
+        item.window_type || item.period || item.label || item.title || 'limit');
+      const label = raw.replace(/[_-]+/g, ' ').slice(0, 14);
+      if (!out.some(o => o.label === label)) out.push({ label: label, remaining: v.remaining, resetsAt: v.resetsAt });
+      if (out.length >= 4) return out;
+    }
+    if (out.length) break;
   }
   return out;
 }
@@ -571,11 +598,15 @@ function limitColor(remaining) {
 function limitHtml(acc) {
   const st = limitState[acc.id];
   if (!st || st.status === 'loading') return '<div class="acc-limit" title="Limit refresh">limit load hocche...</div>';
-  if (st.status === 'error' || !st.windows || !st.windows.length) return '<div class="acc-limit" title="Limit refresh">limit jana jay ni ↻</div>';
-  return '<div class="acc-limit" title="Limit refresh">' + st.windows.map(w => {
-    const pct = Math.round(100 - w.remaining);
+  if (st.status === 'error' || !st.windows || !st.windows.length) {
+    const short = (st && st.short) || 'jana jay ni';
+    const detail = (st && st.detail) || 'Limit refresh korte click koro';
+    return '<div class="acc-limit" title="' + esc(detail) + ' | click = abar try">limit ' + esc(short) + ' \u21bb</div>';
+  }
+  return '<div class="acc-limit" title="Limit refresh, click = abar try">' + st.windows.map(w => {
+    const pct = Math.round(100 - w.remaining); // percent used
     const reset = formatReset(w.resetsAt, w.label);
-    return '<div class="limit-row"><span>' + esc(w.label) + ' baki ' + pct + '%</span>' +
+    return '<div class="limit-row"><span>' + esc(w.label) + ' use ' + pct + '%</span>' +
       (reset ? '<span class="limit-reset">' + esc(reset) + '</span>' : '') + '</div>' +
       '<div class="limit-bar"><div class="limit-fill" style="width:' + pct + '%;background:' + limitColor(w.remaining) + '"></div></div>';
   }).join('') + '</div>';
@@ -583,33 +614,151 @@ function limitHtml(acc) {
 function injectedLimit() {
   return `
   (async () => {
+    const headers = {
+      'Accept': 'application/json',
+      'Content-Type': 'application/json',
+      'anthropic-client-platform': 'web_claude_ai'
+    };
     async function req(url) {
-      const r = await fetch(url, { credentials: 'include', headers: { 'Content-Type': 'application/json' } });
-      if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url);
-      return r.json();
+      try {
+        const r = await fetch(url, { credentials: 'include', headers: headers });
+        let body = null, text = '';
+        try { text = await r.text(); } catch (e) {}
+        try { body = text ? JSON.parse(text) : null; } catch (e) {}
+        return { ok: r.ok, status: r.status, body: body, text: String(text || '').slice(0, 200) };
+      } catch (e) {
+        return { ok: false, status: 0, body: null, text: String((e && e.message) || e).slice(0, 200) };
+      }
     }
-    const orgs = await req('/api/organizations');
-    if (!Array.isArray(orgs) || !orgs.length) throw new Error('No organization, login ache kina check koro');
-    const chatOrg = orgs.find(o => (o.capabilities || []).includes('chat')) || orgs[0];
-    const usage = await req('/api/organizations/' + chatOrg.uuid + '/usage');
-    return usage;
+    function hasWindows(u) {
+      if (!u || typeof u !== 'object') return false;
+      const keys = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'fiveHour', 'sevenDay'];
+      for (const k of keys) if (u[k] != null) return true;
+      if (Array.isArray(u.limits) && u.limits.length) return true;
+      if (Array.isArray(u) && u.length) return true;
+      return false;
+    }
+    const attempts = [];
+    const candidates = [];
+    function addCandidate(uuid, src) {
+      if (uuid && /^[0-9a-fA-F-]{20,}$/.test(String(uuid)) && !candidates.some(c => c.uuid === uuid)) {
+        candidates.push({ uuid: String(uuid), src: src });
+      }
+    }
+    try {
+      const m = document.cookie.match(/(?:^|;\\s*)lastActiveOrg=([^;]+)/);
+      if (m) addCandidate(decodeURIComponent(m[1]).replace(/^"|"$/g, ''), 'cookie');
+    } catch (e) {}
+    const orgsRes = await req('/api/organizations');
+    let orgs = [];
+    if (orgsRes.ok && Array.isArray(orgsRes.body)) orgs = orgsRes.body;
+    else attempts.push('organizations HTTP ' + orgsRes.status + (orgsRes.text ? ' ' + orgsRes.text : ''));
+    const sorted = orgs.slice().sort((a, b) => {
+      const ac = (a.capabilities || []).includes('chat') ? 0 : 1;
+      const bc = (b.capabilities || []).includes('chat') ? 0 : 1;
+      return ac - bc;
+    });
+    for (const o of sorted) addCandidate(o.uuid || o.id, 'orgs');
+    if (!candidates.length) {
+      const st = orgsRes.status;
+      return {
+        ok: false,
+        short: (st === 401 || orgsRes.ok) ? 'login nai' : ('error ' + (st || 'network')),
+        detail: 'Kono org paoa jay ni. organizations HTTP ' + st + '. ' + attempts.join(' ; ') +
+          ' Web mode e login ache kina check koro.',
+        attempts: attempts
+      };
+    }
+    let sawEmptyUsage = false, lastStatus = 0;
+    for (const c of candidates) {
+      const res = await req('/api/organizations/' + c.uuid + '/usage');
+      lastStatus = res.status;
+      if (res.ok && hasWindows(res.body)) {
+        return { ok: true, usage: res.body, org: c.uuid, src: c.src, attempts: attempts };
+      }
+      if (res.ok) {
+        sawEmptyUsage = true;
+        attempts.push(c.src + ' org usage khali, keys=' +
+          (res.body && typeof res.body === 'object' ? Object.keys(res.body).join(',') : String(res.body)));
+      } else {
+        attempts.push(c.src + ' org usage HTTP ' + res.status + (res.text ? ' ' + res.text : ''));
+      }
+    }
+    let short = 'error ' + (lastStatus || 'network');
+    if (sawEmptyUsage && lastStatus >= 200 && lastStatus < 300) short = 'usage khali';
+    else if (lastStatus === 401) short = 'login nai';
+    return {
+      ok: false, short: short,
+      detail: 'Limit ashe ni (' + short + '). Try: ' + attempts.join(' ; ') +
+        '. Web mode e login check kore abar click koro.',
+      attempts: attempts
+    };
   })()`;
+}
+function waitWebviewLoaded(acc, timeoutMs) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const t = setInterval(() => {
+      const webview = document.getElementById('view_' + acc.id);
+      let loading = true;
+      try { loading = !webview || (webview.isLoading && webview.isLoading()); } catch (e) { loading = false; }
+      if (webviewLoaded[acc.id] && !loading) { clearInterval(t); resolve(true); }
+      else if (Date.now() - start > timeoutMs) { clearInterval(t); resolve(false); }
+    }, 300);
+  });
+}
+async function tryLimitOnce(acc) {
+  const ready = await waitReady(acc.id, 20000);
+  const webview = document.getElementById('view_' + acc.id);
+  if (!ready || !webview) return { ok: false, short: 'webview ready na', detail: 'Webview ready hoy ni, abar click koro.' };
+  await waitWebviewLoaded(acc, 15000);
+  let result;
+  try {
+    result = await webview.executeJavaScript(injectedLimit());
+  } catch (e) {
+    return { ok: false, short: 'error', detail: 'Limit script fail, ' + String((e && e.message) || e) };
+  }
+  if (!result || typeof result !== 'object') {
+    return { ok: false, short: 'usage khali', detail: 'Limit response khali esheche.' };
+  }
+  if (!result.ok) return result;
+  const windows = parseUsage(result.usage);
+  if (!windows.length) {
+    let keys = '';
+    try { keys = result.usage && typeof result.usage === 'object' ? Object.keys(result.usage).join(',') : ''; } catch (e) {}
+    return { ok: false, short: 'usage khali', detail: 'Usage esheche kintu window nai. Keys, ' + keys };
+  }
+  return { ok: true, windows: windows };
 }
 async function refreshLimit(acc) {
   if (!acc || limitRefreshing[acc.id]) return;
   if (!accounts.some(a => a.id === acc.id)) return;
   limitRefreshing[acc.id] = true;
-  if (!limitState[acc.id]) limitState[acc.id] = { status: 'loading', windows: [] };
+  if (!limitState[acc.id] || limitState[acc.id].status !== 'ok') {
+    limitState[acc.id] = { status: 'loading', windows: [] };
+    render();
+  }
   try {
-    const ready = await waitReady(acc.id, 20000);
-    const webview = document.getElementById('view_' + acc.id);
-    if (!ready || !webview) throw new Error('webview ready na');
-    const usage = await webview.executeJavaScript(injectedLimit());
-    const windows = parseUsage(usage);
-    if (!windows.length) throw new Error('usage parse hoy ni');
-    limitState[acc.id] = { status: 'ok', windows: windows, ts: Date.now() };
+    let result = await tryLimitOnce(acc);
+    if (!result.ok) {
+      await new Promise(r => setTimeout(r, 2000));
+      if (!accounts.some(a => a.id === acc.id)) return;
+      result = await tryLimitOnce(acc);
+    }
+    if (result.ok) {
+      limitState[acc.id] = { status: 'ok', windows: result.windows, ts: Date.now() };
+    } else {
+      limitState[acc.id] = {
+        status: 'error', windows: [], ts: Date.now(),
+        short: result.short || 'jana jay ni',
+        detail: result.detail || 'Limit jana jay ni, click kore abar try koro.'
+      };
+    }
   } catch (e) {
-    limitState[acc.id] = { status: 'error', windows: [], ts: Date.now() };
+    limitState[acc.id] = {
+      status: 'error', windows: [], ts: Date.now(),
+      short: 'error', detail: 'Limit fail, ' + String((e && e.message) || e)
+    };
   } finally {
     delete limitRefreshing[acc.id];
     render();
@@ -646,7 +795,9 @@ function render() {
       webview.src = 'https://claude.ai';
       webview.setAttribute('partition', 'persist:' + acc.id);
       webview.setAttribute('allowpopups', '');
-      webview.addEventListener('dom-ready', () => { webviewReady[acc.id] = true; refreshLimit(acc); });
+      webview.addEventListener('dom-ready', () => { webviewReady[acc.id] = true; });
+      webview.addEventListener('did-finish-load', () => { webviewLoaded[acc.id] = true; refreshLimit(acc); });
+      webview.addEventListener('did-start-loading', () => { webviewLoaded[acc.id] = false; });
       viewsContainer.appendChild(webview);
     }
     webview.className = acc.id === activeId ? 'active' : '';
