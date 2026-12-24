@@ -76,7 +76,7 @@ if (!Array.isArray(accounts) || !accounts.length) accounts = [
   { id: 'acc_2', name: 'Claude 2' },
   { id: 'acc_3', name: 'Claude 3' }
 ];
-if (!localStorage.getItem('claude_names_fixed_v1')) { accounts.forEach((a,i)=>{ if (/^Claude \d+$/.test(a.name)) a.name='Claude '+(i+1); }); localStorage.setItem('claude_names_fixed_v1','1'); localStorage.setItem('claude_accounts', JSON.stringify(accounts)); }
+accounts.forEach((a,i)=>{ if (/^Claude [0-9]+$/.test(a.name)) a.name='Claude '+(i+1); });
 let activeId = localStorage.getItem('claude_active_id');
 if (!accounts.some(a => a.id === activeId)) activeId = accounts[0].id;
 function saveAccounts() { localStorage.setItem('claude_accounts', JSON.stringify(accounts)); }
