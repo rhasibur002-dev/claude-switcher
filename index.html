@@ -65,9 +65,6 @@ webview.active { display: flex; }
     <div id="chat-header">
       <span>Account:</span><span class="who" id="chat-who"></span>
       <span class="spacer"></span>
-      <button class="small-btn" id="new-chat-btn">New chat</button>
-      <button class="small-btn" id="clear-btn">Clear history</button>
-      <button class="small-btn" id="open-web-btn">Open Claude web (login)</button>
     </div>
     <div id="messages"></div>
     <div id="chat-error"></div>
@@ -127,7 +124,6 @@ function setMode(m) {
 }
 document.getElementById('mode-chat').onclick = () => setMode('chat');
 document.getElementById('mode-web').onclick = () => setMode('web');
-document.getElementById('open-web-btn').onclick = () => setMode('web');
 
 function renderMessages() {
   messagesEl.innerHTML = '';
@@ -189,18 +185,6 @@ addBtn.onclick = () => {
 const sb = document.getElementById('sidebar'), fl = document.getElementById('menu-btn-float');
 function toggleSb() { sb.classList.toggle('hidden'); fl.style.display = sb.classList.contains('hidden') ? 'block' : 'none'; }
 document.getElementById('menu-btn').onclick = toggleSb; fl.onclick = toggleSb;
-
-document.getElementById('new-chat-btn').onclick = () => {
-  if (confirm('Notun chat shuru korba? Screen er history thakbe, kintu Claude er dike notun conversation khulbe.')) {
-    delete convs[activeId]; saveConvs();
-    statusEl.textContent = 'Notun conversation porer message theke shuru hobe.';
-  }
-};
-document.getElementById('clear-btn').onclick = () => {
-  if (confirm('Screen er sob chat history muche felba?')) {
-    history = []; saveHistory(); renderMessages();
-  }
-};
 
 function showError(text) {
   errorEl.innerHTML = esc(text) +
