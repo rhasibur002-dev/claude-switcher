@@ -541,6 +541,7 @@ inputEl.addEventListener('keydown', (e) => {
 render();
 setMode(mode);
 renderMessages();
+setTimeout(()=>{messagesEl.scrollTop=messagesEl.scrollHeight;},300); setTimeout(()=>{messagesEl.scrollTop=messagesEl.scrollHeight;},1200);
 </script>
 </body>
 </html>
