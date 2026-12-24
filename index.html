@@ -990,6 +990,32 @@ function injectedSend(prompt, savedConv) {
             if (v && typeof v === 'object') scan(v, depth + 1, isAssistant || k === 'message' || k === 'chat_message');
           });
         }
+        // Fallback sync, web UI often shows the reply before stream
+        // events reach us, especially during long tool runs. Poll the
+        // conversation and push the newest assistant text as snapshot.
+        let pollStop = false;
+        (async () => {
+          while (!pollStop) {
+            await new Promise(r => setTimeout(r, 3000));
+            if (pollStop) break;
+            try {
+              const cj = await fetchConversation();
+              const msgs = Array.isArray(cj.chat_messages) ? cj.chat_messages : (Array.isArray(cj.messages) ? cj.messages : []);
+              const parentIdx = msgs.findIndex(m => m && (m.uuid === parentUuid || m.id === parentUuid));
+              for (let i = msgs.length - 1; i > parentIdx; i--) {
+                const m = msgs[i]; if (!m) continue;
+                if (m.uuid === parentUuid || m.id === parentUuid) continue;
+                const role = m.sender || m.role;
+                if (role && role !== 'assistant') continue;
+                let txt = '';
+                if (typeof m.text === 'string') txt = m.text;
+                if (Array.isArray(m.content)) m.content.forEach(b => { if (b && typeof b.text === 'string') txt += b.text; });
+                if (txt) console.log('__CLAUDE_SNAPSHOT__' + JSON.stringify(txt));
+                break;
+              }
+            } catch (e) {}
+          }
+        })();
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = '', full = '';
@@ -1035,7 +1061,9 @@ function injectedSend(prompt, savedConv) {
             let chunk = '';
             if (typeof j.completion === 'string') chunk = j.completion;
             else if (j.delta && typeof j.delta.text === 'string') chunk = j.delta.text;
-            else if (j.type === 'content_block_delta' && j.delta && j.delta.text) chunk = j.delta.text;
+            else if (j.delta && typeof j.delta.completion === 'string') chunk = j.delta.completion;
+            else if (j.content_block && typeof j.content_block.text === 'string' && j.type === 'content_block_start') chunk = j.content_block.text;
+            else if (typeof j.text === 'string' && /delta|chunk|message/.test(String(j.type||''))) chunk = j.text;
             else if (j.error) throw new Error(JSON.stringify(j.error).slice(0, 300));
             if (chunk) { full += chunk; console.log('__CLAUDE_CHUNK__' + JSON.stringify(chunk)); }
           }
@@ -1046,6 +1074,7 @@ function injectedSend(prompt, savedConv) {
             try { applyToolInput(tb.name, JSON.parse(tb.partial)); } catch (e) {}
           }
         });
+        pollStop = true;
         return { text: full, lastAny: lastAny, lastAssistant: lastAssistant };
       }
 
@@ -1452,6 +1481,16 @@ async function sendMessage(programmatic) {
   const webview = document.getElementById('view_' + acc.id);
   const onConsole = (e) => {
     const msg = e.message || '';
+    if (msg.indexOf('__CLAUDE_SNAPSHOT__') === 0) {
+      try {
+        const snap = JSON.parse(msg.slice('__CLAUDE_SNAPSHOT__'.length));
+        if (typeof snap === 'string' && snap.length > streamed.length) {
+          streamed = snap;
+          liveText.innerHTML = renderRich(streamed);
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+      } catch (err) {}
+    }
     if (msg.indexOf('__CLAUDE_CHUNK__') === 0) {
       try {
         streamed += JSON.parse(msg.slice('__CLAUDE_CHUNK__'.length));
