@@ -78,6 +78,15 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
 #attach-chip { display: none; margin: 0 18px; padding: 8px 12px; background: #1a1a1a; border: 1px solid #262626; border-radius: 10px; font-size: 13px; align-items: center; gap: 10px; }
 #attach-chip button { background: none; border: none; color: #ff6b6b; cursor: pointer; font-size: 14px; }
 #dl-btn { position: relative; }
+#dl-btn.dl-active { border-color:#4ade80; color:#4ade80; animation: dlPulse 1s ease-in-out infinite; }
+#dl-badge { display:none; margin-left:6px; background:#4ade80; color:#052e12; font-weight:bold; font-size:11px; padding:1px 7px; border-radius:10px; }
+#dl-btn.dl-active #dl-badge, #dl-btn.dl-done #dl-badge { display:inline-block; }
+#dl-btn.dl-done { border-color:#4ade80; color:#4ade80; }
+@keyframes dlPulse { 0%,100%{box-shadow:0 0 0 0 rgba(74,222,128,.55)} 50%{box-shadow:0 0 0 7px rgba(74,222,128,0)} }
+#dl-toasts { position:fixed; right:16px; bottom:16px; z-index:400; display:flex; flex-direction:column; gap:8px; }
+.dl-toast { background:#1c2b1f; color:#dcfce7; border:1px solid #4ade80; border-radius:12px; padding:11px 14px; font-size:13px; box-shadow:0 10px 30px rgba(0,0,0,.55); max-width:340px; animation:dlToastIn .25s ease-out; }
+.dl-toast.warn { background:#2b2116; color:#fde68a; border-color:#f59e0b; }
+@keyframes dlToastIn { from{transform:translateY(10px);opacity:0} to{transform:none;opacity:1} }
 #dl-panel { display: none; position: fixed; top: 58px; right: 14px; z-index: 200; width: 340px; max-height: 70vh; overflow-y: auto; background: #161616; border: 1px solid #333; border-radius: 14px; padding: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.6); }
 #dl-panel.show { display: block; }
 #dl-panel h3 { font-size: 15px; margin-bottom: 10px; }
@@ -113,7 +122,7 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
       <button class="nav-btn" id="nav-home" title="Home">&#8962;</button>
     </div>
     <div id="account-label"><span>Account:</span> <span class="who" id="chat-who"></span></div>
-    <div id="header-right"><button class="small-btn" id="dl-btn" title="Downloads">⬇</button>&nbsp;<button class="small-btn" id="new-chat-btn" title="New chat">+ New chat</button></div>
+    <div id="header-right"><button class="small-btn" id="dl-btn" title="Downloads">⬇<span id="dl-badge"></span></button>&nbsp;<button class="small-btn" id="new-chat-btn" title="New chat">+ New chat</button></div>
   </div>
   <div id="chat-pane">
     <div id="messages"></div>
@@ -131,6 +140,7 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
   <div id="views-container"><div id="loading-overlay">Load hocche...</div></div>
 </div>
 <button id="menu-btn-float" title="Accounts">☰</button>
+<div id="dl-toasts"></div>
 <div id="dl-panel">
   <h3>Downloads</h3>
   <div class="dl-folder-row"><span id="dl-folder">Folder choose kora hoy ni</span><button class="small-btn" id="dl-pick">Folder choose</button></div>
@@ -1277,7 +1287,34 @@ function dlSettingsSend() {
   localStorage.setItem('dl_ask', dlAskEl.checked ? '1' : '0');
   if (ipc) { try { ipc.send('dl-settings', { folder: dlFolder, ask: dlAskEl.checked }); } catch (e) {} }
 }
+
+const dlBtnEl = document.getElementById('dl-btn');
+const dlBadgeEl = document.getElementById('dl-badge');
+let dlDoneTimer = null;
+function dlToast(msg, warn) {
+  const box = document.getElementById('dl-toasts'); if (!box) return;
+  const el = document.createElement('div');
+  el.className = 'dl-toast' + (warn ? ' warn' : '');
+  el.textContent = msg; box.appendChild(el);
+  setTimeout(() => { el.remove(); }, warn ? 6000 : 4500);
+}
+function dlUpdateBtn() {
+  const active = downloads.filter(d => d.status === 'progressing' || d.status === 'started');
+  if (active.length) {
+    dlBtnEl.classList.add('dl-active'); dlBtnEl.classList.remove('dl-done');
+    const withTotal = active.filter(d => d.total > 0);
+    if (withTotal.length) {
+      const rec = withTotal.reduce((s,d)=>s+d.received,0), tot = withTotal.reduce((s,d)=>s+d.total,0);
+      dlBadgeEl.textContent = Math.min(100, Math.round(rec/tot*100)) + '%';
+    } else dlBadgeEl.textContent = active.length > 1 ? active.length + 'ta' : '...';
+    dlBtnEl.title = 'Download hocche, click kore list dekho';
+  } else {
+    dlBtnEl.classList.remove('dl-active');
+    dlBtnEl.title = 'Downloads';
+  }
+}
 function dlRender() {
+  dlUpdateBtn();
   if (!downloads.length) { dlListEl.innerHTML = '<div id="dl-empty">Ekhono kono download hoy ni</div>'; return; }
   dlListEl.innerHTML = downloads.slice().reverse().map(d => {
     const pct = d.total > 0 ? Math.round(d.received / d.total * 100) : (d.status === 'completed' ? 100 : 0);
@@ -1299,7 +1336,7 @@ function dlRender() {
 }
 function dlAdd(name, url) {
   const d = { id: Date.now() + Math.random(), name: name || 'file', status: 'started', received: 0, total: 0, path: '', url: url || '', ts: Date.now() };
-  downloads.push(d); dlRender(); return d;
+  downloads.push(d); dlRender(); dlToast('⬇ Download shuru hoyeche, ' + d.name); return d;
 }
 document.getElementById('dl-btn').onclick = (e) => { e.stopPropagation(); dlPanel.classList.toggle('show'); };
 document.addEventListener('click', (e) => { if (!dlPanel.contains(e.target) && e.target.id !== 'dl-btn') dlPanel.classList.remove('show'); });
@@ -1324,8 +1361,16 @@ if (ipc) {
     let d = downloads.find(x => x.mainId === info.id) ||
       downloads.slice().reverse().find(x => !x.mainId && x.name === info.name && Date.now() - x.ts < 30000);
     if (!d) d = dlAdd(info.name, info.url || '');
+    const prevStatus = d.status;
     d.mainId = info.id; d.name = info.name || d.name;
-    d.status = info.state; d.received = info.received || 0; d.total = info.total || 0;
+    d.status = info.state;
+    if (prevStatus !== info.state && info.state === 'completed') {
+      dlToast('✅ Download hoye geche, ' + d.name);
+      dlBadgeEl.textContent = '✓'; dlBtnEl.classList.add('dl-done');
+      clearTimeout(dlDoneTimer); dlDoneTimer = setTimeout(() => dlBtnEl.classList.remove('dl-done'), 5000);
+    } else if (prevStatus !== info.state && (info.state === 'cancelled' || info.state === 'interrupted')) {
+      dlToast('⚠ Download theme geche, ' + d.name, true);
+    } d.received = info.received || 0; d.total = info.total || 0;
     if (info.path) d.path = info.path;
     if (info.url && !d.url) d.url = info.url;
     dlRender();
