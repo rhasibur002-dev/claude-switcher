@@ -48,6 +48,13 @@ webview.active { display: flex; }
 .msg.user { align-self: flex-end; background: #e5e5e5; color: #0a0a0a; border-bottom-right-radius: 4px; }
 .msg.assistant { align-self: flex-start; background: #141414; color: #e5e5e5; border-bottom-left-radius: 4px; }
 .msg .meta { font-size: 11px; opacity: .65; margin-bottom: 5px; }
+.msg img.chat-media, .msg video.chat-media { display: block; max-width: 100%; max-height: 420px; border-radius: 10px; margin: 8px 0; }
+.msg audio.chat-media { display: block; width: 320px; max-width: 100%; margin: 8px 0; }
+.msg a { color: inherit; text-decoration: underline; word-break: break-all; }
+.msg .media-link { font-size: 12px; opacity: .75; }
+.msg .media-download { display: inline-block; margin: 2px 0 8px; padding: 4px 12px; background: rgba(128,128,128,.18); border: 1px solid rgba(128,128,128,.35); border-radius: 20px; font-size: 12px; text-decoration: none; cursor: pointer; }
+#attach-preview img, #attach-preview video { max-height: 90px; max-width: 180px; border-radius: 8px; display: block; }
+#attach-preview audio { width: 220px; display: block; }
 .msg-actions { display: flex; gap: 6px; margin-top: 8px; }
 .msg-actions button { padding: 3px 10px; background: rgba(128,128,128,.18); color: inherit; border: 1px solid rgba(128,128,128,.35); border-radius: 20px; cursor: pointer; font-size: 12px; }
 .msg-actions button:hover { background: rgba(128,128,128,.32); }
@@ -96,10 +103,10 @@ webview.active { display: flex; }
     <div id="messages"></div>
     <div id="chat-error"></div>
     <div id="reply-chip"><span id="reply-text"></span><button id="reply-remove" title="Reply cancel">✕</button></div>
-    <div id="attach-chip"><span id="attach-name"></span><button id="attach-remove" title="Remove">✕</button></div>
+    <div id="attach-chip"><span id="attach-preview"></span><span id="attach-name"></span><button id="attach-remove" title="Remove">✕</button></div>
     <div id="input-row">
       <button id="attach-btn" title="File attach koro">📎</button>
-      <input type="file" id="file-input" style="display:none">
+      <input type="file" id="file-input" accept="image/*,video/*,audio/*,.txt,.md,.srt,.json,.csv,.js,.ts,.html,.css,.py,.xml,.log,.ini,.yml,.yaml" style="display:none">
       <textarea id="chat-input" placeholder="Message likho... Enter = send, Shift+Enter = new line"></textarea>
       <button id="send-btn">Send</button>
     </div>
@@ -155,10 +162,75 @@ const webviewReady = {};
 
 function setActive(id) { activeId = id; localStorage.setItem('claude_active_id', id); }
 function saveAccounts() { localStorage.setItem('claude_accounts', JSON.stringify(accounts)); }
-function saveHistory() { localStorage.setItem('claude_chat_history', JSON.stringify(history.slice(-500))); }
+function saveHistory() {
+  try { localStorage.setItem('claude_chat_history', JSON.stringify(history.slice(-500))); }
+  catch (e) {
+    // Likely quota from media data URLs, keep text history, drop previews.
+    try {
+      const stripped = history.slice(-500).map(m => m.media ? Object.assign({}, m, { media: { name: m.media.name, type: m.media.type } }) : m);
+      localStorage.setItem('claude_chat_history', JSON.stringify(stripped));
+    } catch (e2) {}
+  }
+}
 function saveConvs() { localStorage.setItem('claude_convs', JSON.stringify(convs)); }
 function activeAccount() { return accounts.find(a => a.id === activeId); }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+
+// Safe rich rendering, escape everything, only http/https URLs become
+// links or media. Markdown images and bare media URLs render inline.
+function mediaKind(url) {
+  const path = String(url).split(/[?#]/)[0].toLowerCase();
+  if (/\.(png|jpg|jpeg|gif|webp)$/.test(path)) return 'image';
+  if (/\.(mp4|webm)$/.test(path)) return 'video';
+  if (/\.(mp3|wav|ogg)$/.test(path)) return 'audio';
+  return null;
+}
+function mediaTag(kind, url, alt) {
+  const u = esc(url);
+  let name = (alt && /\.[a-z0-9]{2,5}$/i.test(alt)) ? alt : '';
+  if (!name && url.indexOf('data:') !== 0) {
+    try { name = decodeURIComponent(String(url).split(/[?#]/)[0].split('/').pop() || ''); } catch (e) {}
+  }
+  if (!name) name = kind === 'image' ? 'image.png' : kind === 'video' ? 'video.mp4' : 'audio.mp3';
+  const dl = '<a class="media-download" href="' + u + '" download="' + esc(name) + '">⬇ Download</a>';
+  if (kind === 'image') return '<img class="chat-media" src="' + u + '" alt="' + esc(alt || '') + '" loading="lazy">' + dl;
+  if (kind === 'video') return '<video class="chat-media" src="' + u + '" controls preload="metadata"></video>' + dl;
+  if (kind === 'audio') return '<audio class="chat-media" src="' + u + '" controls preload="metadata"></audio>' + dl;
+  return '';
+}
+function renderRich(text) {
+  const src = String(text == null ? '' : text);
+  const re = /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"']+)/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(src)) !== null) {
+    out += esc(src.slice(last, m.index));
+    if (m[2]) { // markdown image
+      out += mediaTag('image', m[2], m[1]);
+    } else {
+      let url = m[3], trail = '';
+      const tm = url.match(/[.,;:!?]+$/);
+      if (tm) { trail = tm[0]; url = url.slice(0, -trail.length); }
+      // drop an unmatched closing paren from the URL
+      if (url.endsWith(')') && url.indexOf('(') === -1) { trail = ')' + trail; url = url.slice(0, -1); }
+      const kind = mediaKind(url);
+      if (kind) out += mediaTag(kind, url, '') + '<a class="media-link" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a>';
+      else out += '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a>';
+      out += esc(trail);
+    }
+    last = m.index + m[0].length;
+  }
+  out += esc(src.slice(last));
+  return out;
+}
+function attachedMediaHtml(media) {
+  if (!media) return '';
+  if (!media.dataUrl) return '<div class="media-link">📎 ' + esc(media.name || 'file') + ' (preview save hoy ni, file boro)</div>';
+  const type = media.type || '';
+  const kind = type.indexOf('image/') === 0 ? 'image' : type.indexOf('video/') === 0 ? 'video' : type.indexOf('audio/') === 0 ? 'audio' : null;
+  if (!kind) return '<div class="media-link">📎 ' + esc(media.name || 'file') + '</div>';
+  return mediaTag(kind, media.dataUrl, media.name || '');
+}
 
 const serviceContainer = document.getElementById('service-container');
 function ensureServiceView() {
@@ -261,7 +333,7 @@ function renderMessages() {
     const who = m.role === 'user' ? 'You' : (m.account || 'Claude');
     const div = document.createElement('div');
     div.className = 'msg ' + m.role;
-    div.innerHTML = '<div class="meta">' + esc(who) + '</div>' + esc(m.text) +
+    div.innerHTML = '<div class="meta">' + esc(who) + '</div>' + renderRich(m.text) + attachedMediaHtml(m.media) +
       '<div class="msg-actions"><button class="copy-btn">Copy</button><button class="reply-btn">Reply</button></div>';
     div.querySelector('.copy-btn').onclick = (e) => copyText(m.text, e.target);
     div.querySelector('.reply-btn').onclick = () => setReply(who, m.text);
@@ -425,10 +497,13 @@ function injectedSend(prompt, savedConv) {
   })()`;
 }
 
-let attached = null; // { name, text }
+let attached = null; // { name, text } or { name, media: { name, type, dataUrl } }
 const fileInput = document.getElementById('file-input');
 const chipEl = document.getElementById('attach-chip');
-function clearAttach() { attached = null; chipEl.style.display = 'none'; fileInput.value = ''; }
+function clearAttach() {
+  attached = null; chipEl.style.display = 'none'; fileInput.value = '';
+  document.getElementById('attach-preview').innerHTML = '';
+}
 document.getElementById('attach-remove').onclick = clearAttach;
 document.getElementById('attach-btn').onclick = () => fileInput.click();
 fileInput.onchange = async () => {
@@ -436,9 +511,31 @@ fileInput.onchange = async () => {
   if (!file) return;
   const textExt = /\.(txt|md|srt|json|csv|js|ts|html|css|py|xml|log|ini|yml|yaml)$/i;
   const isText = (file.type && file.type.indexOf('text/') === 0) || file.type === 'application/json' || textExt.test(file.name);
+  const isMedia = file.type && /^(image|video|audio)\//.test(file.type);
+  if (isMedia) {
+    // Preview only, the Claude text endpoint cannot receive binary files.
+    const media = { name: file.name, type: file.type, dataUrl: null };
+    if (file.size <= 2 * 1024 * 1024) {
+      try {
+        media.dataUrl = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result);
+          r.onerror = reject;
+          r.readAsDataURL(file);
+        });
+      } catch (e) { media.dataUrl = null; }
+    }
+    attached = { name: file.name, media: media };
+    document.getElementById('attach-preview').innerHTML = attachedMediaHtml(media);
+    document.getElementById('attach-name').textContent = '📎 ' + file.name +
+      (media.dataUrl ? ' (preview chat e thakbe, Claude binary file ta pabe na)' : ' (2 MB er boro, shudhu naam thakbe, Claude binary file ta pabe na)');
+    chipEl.style.display = 'flex';
+    hideError();
+    return;
+  }
   if (!isText) {
     clearAttach();
-    showError('Ei file ta ekhono support kore na (' + file.name + '). Shudhu text file (txt, md, srt, json, csv, code) attach kora jabe, chhobi ba binary file na.');
+    showError('Ei file ta ekhono support kore na (' + file.name + '). Text file (txt, md, srt, json, csv, code) ba chhobi/video/audio attach kora jabe.');
     return;
   }
   if (file.size > 500 * 1024) {
@@ -450,6 +547,7 @@ fileInput.onchange = async () => {
     const content = await file.text();
     if (content.indexOf('\u0000') !== -1) throw new Error('binary');
     attached = { name: file.name, text: content };
+    document.getElementById('attach-preview').innerHTML = '';
     document.getElementById('attach-name').textContent = '📎 ' + file.name;
     chipEl.style.display = 'flex';
     hideError();
@@ -461,9 +559,14 @@ fileInput.onchange = async () => {
 
 async function sendMessage() {
   const typed = inputEl.value.trim();
-  let text = attached
-    ? (typed ? typed + '\n\n' : '') + '--- File: ' + attached.name + ' ---\n' + attached.text
-    : typed;
+  const attachedMedia = attached && attached.media ? attached.media : null;
+  let text = typed;
+  if (attached && attached.text != null) {
+    text = (typed ? typed + '\n\n' : '') + '--- File: ' + attached.name + ' ---\n' + attached.text;
+  } else if (attachedMedia) {
+    const note = '[Attached ' + (attachedMedia.type.split('/')[0] || 'media') + ' file: ' + attachedMedia.name + ', binary file ta text endpoint diye pathano jay ni]';
+    text = typed ? typed + '\n\n' + note : note;
+  }
   if (replyTo && text) {
     const q = replyTo.text.length > 2000 ? replyTo.text.slice(0, 2000) + '…' : replyTo.text;
     text = '--- Reply to ' + replyTo.who + ': "' + q + '" ---\n\n' + text;
@@ -484,7 +587,7 @@ async function sendMessage() {
   }
 
   const accLabel = displayName(acc);
-  history.push({ role: 'user', text: text, account: accLabel, ts: Date.now() });
+  history.push({ role: 'user', text: text, account: accLabel, ts: Date.now(), media: attachedMedia || undefined });
   saveHistory(); renderMessages();
 
   const live = document.createElement('div');
@@ -501,7 +604,7 @@ async function sendMessage() {
     if (msg.indexOf('__CLAUDE_CHUNK__') === 0) {
       try {
         streamed += JSON.parse(msg.slice('__CLAUDE_CHUNK__'.length));
-        liveText.textContent = streamed;
+        liveText.innerHTML = renderRich(streamed);
         messagesEl.scrollTop = messagesEl.scrollHeight;
       } catch (err) {}
     }
