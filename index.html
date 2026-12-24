@@ -270,7 +270,7 @@ function setMode(m) {
   viewsContainer.className = isClaude && m === 'web' ? 'show' : '';
   serviceContainer.className = isClaude ? '' : 'show';
   if (!isClaude) ensureServiceView();
-  whoEl.textContent = displayName(activeAccount());
+  whoEl.textContent = displayName(activeAccount()); document.querySelectorAll('.nav-btn').forEach(b=>b.style.display = (m==='web'?'':'none'));
   render();
 }
 function setService(s) {
