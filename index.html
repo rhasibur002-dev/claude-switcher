@@ -39,6 +39,12 @@ webview.active { display: flex; }
 .msg.user { align-self: flex-end; background: #d97757; color: #fff; border-bottom-right-radius: 4px; }
 .msg.assistant { align-self: flex-start; background: #2a2a2a; color: #eee; border-bottom-left-radius: 4px; }
 .msg .meta { font-size: 11px; opacity: .65; margin-bottom: 5px; }
+.msg-actions { display: flex; gap: 6px; margin-top: 8px; }
+.msg-actions button { padding: 3px 10px; background: rgba(0,0,0,.25); color: #fff; border: 1px solid rgba(255,255,255,.25); border-radius: 20px; cursor: pointer; font-size: 12px; }
+.msg-actions button:hover { background: rgba(0,0,0,.45); }
+#reply-chip { display: none; margin: 0 18px 8px; padding: 8px 12px; background: #262626; border-left: 3px solid #d97757; border-radius: 10px; font-size: 13px; align-items: center; gap: 10px; color: #ccc; }
+#reply-chip span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#reply-chip button { background: none; border: none; color: #ff6b6b; cursor: pointer; font-size: 14px; flex: none; }
 #chat-error { display: none; margin: 0 18px 10px; padding: 11px 14px; background: #4a1f1f; border: 1px solid #8a3a3a; border-radius: 10px; font-size: 14px; line-height: 1.5; }
 #chat-error button { margin-left: 10px; }
 #input-row { display: flex; gap: 10px; padding: 14px 18px; border-top: 1px solid #2d2d2d; background: #171717; }
@@ -69,6 +75,7 @@ webview.active { display: flex; }
     </div>
     <div id="messages"></div>
     <div id="chat-error"></div>
+    <div id="reply-chip"><span id="reply-text"></span><button id="reply-remove" title="Reply cancel">✕</button></div>
     <div id="attach-chip"><span id="attach-name"></span><button id="attach-remove" title="Remove">✕</button></div>
     <div id="input-row">
       <button id="attach-btn" title="File attach koro">📎</button>
@@ -126,12 +133,41 @@ function setMode(m) {
 document.getElementById('mode-chat').onclick = () => setMode('chat');
 document.getElementById('mode-web').onclick = () => setMode('web');
 
+let replyTo = null; // { who, text }
+const replyChipEl = document.getElementById('reply-chip');
+function clearReply() { replyTo = null; replyChipEl.style.display = 'none'; }
+document.getElementById('reply-remove').onclick = clearReply;
+function setReply(who, text) {
+  replyTo = { who: who, text: text };
+  const oneLine = text.replace(/\s+/g, ' ');
+  document.getElementById('reply-text').textContent = '↩ Reply to ' + who + ': ' + (oneLine.length > 120 ? oneLine.slice(0, 120) + '…' : oneLine);
+  replyChipEl.style.display = 'flex';
+  inputEl.focus();
+}
+async function copyText(text, btn) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+  if (!ok) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    ta.remove();
+  }
+  const old = btn.textContent;
+  btn.textContent = ok ? 'Copied ✓' : 'Copy hoy ni';
+  setTimeout(() => { btn.textContent = old; }, 1400);
+}
 function renderMessages() {
   messagesEl.innerHTML = '';
   history.forEach(m => {
+    const who = m.role === 'user' ? 'You' : (m.account || 'Claude');
     const div = document.createElement('div');
     div.className = 'msg ' + m.role;
-    div.innerHTML = '<div class="meta">' + esc(m.role === 'user' ? 'You' : (m.account || 'Claude')) + '</div>' + esc(m.text);
+    div.innerHTML = '<div class="meta">' + esc(who) + '</div>' + esc(m.text) +
+      '<div class="msg-actions"><button class="copy-btn">Copy</button><button class="reply-btn">Reply</button></div>';
+    div.querySelector('.copy-btn').onclick = (e) => copyText(m.text, e.target);
+    div.querySelector('.reply-btn').onclick = () => setReply(who, m.text);
     messagesEl.appendChild(div);
   });
   messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -324,15 +360,19 @@ fileInput.onchange = async () => {
 
 async function sendMessage() {
   const typed = inputEl.value.trim();
-  const text = attached
+  let text = attached
     ? (typed ? typed + '\n\n' : '') + '--- File: ' + attached.name + ' ---\n' + attached.text
     : typed;
+  if (replyTo && text) {
+    const q = replyTo.text.length > 2000 ? replyTo.text.slice(0, 2000) + '…' : replyTo.text;
+    text = '--- Reply to ' + replyTo.who + ': "' + q + '" ---\n\n' + text;
+  }
   if (!text || sending) return;
   const acc = activeAccount();
   if (!acc) return;
   hideError();
   sending = true; sendBtn.disabled = true;
-  inputEl.value = ''; clearAttach();
+  inputEl.value = ''; clearAttach(); clearReply();
 
   const saved = convs[acc.id] || null;
   let prompt = text;
