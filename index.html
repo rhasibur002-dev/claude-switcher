@@ -6,12 +6,12 @@
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', sans-serif; }
 body { display: flex; height: 100vh; background: #1e1e1e; color: #fff; overflow: hidden; }
-#sidebar { width: 170px; flex: none; background: #171717; border-right: 1px solid #2d2d2d; display: flex; flex-direction: column; padding: 15px 10px; }
+#sidebar { width: 140px; flex: none; background: #171717; border-right: 1px solid #2d2d2d; display: flex; flex-direction: column; padding: 15px 10px; }
 #sidebar.hidden { display: none; }
 #menu-btn { width: 34px; height: 34px; flex: none; background: #262626; color: #fff; border: 1px solid #333; border-radius: 8px; cursor: pointer; font-size: 18px; }
 .title-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 #menu-btn-float { display: none; position: fixed; top: 12px; left: 12px; z-index: 99; width: 34px; height: 34px; background: #262626; color: #fff; border: 1px solid #333; border-radius: 8px; cursor: pointer; font-size: 18px; }
-.title { font-size: 16px; font-weight: bold; color: #d97757; }
+.title { font-size: 12px; white-space: nowrap; font-weight: bold; color: #d97757; }
 #mode-row { display: flex; gap: 6px; margin-bottom: 12px; }
 .mode-btn { flex: 1; padding: 8px 0; background: #262626; color: #ccc; border: 1px solid #333; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .mode-btn.active { background: #d97757; color: #fff; border-color: #d97757; font-weight: bold; }
@@ -44,6 +44,9 @@ webview.active { display: flex; }
 #chat-input { flex: 1; resize: none; height: 52px; padding: 13px; background: #262626; color: #fff; border: 1px solid #333; border-radius: 12px; font-size: 15px; outline: none; }
 #send-btn { padding: 0 24px; background: #d97757; color: #fff; border: none; border-radius: 12px; cursor: pointer; font-size: 15px; font-weight: bold; }
 #send-btn:disabled { opacity: .5; cursor: default; }
+#attach-btn { padding: 0 16px; background: #262626; color: #fff; border: 1px solid #333; border-radius: 12px; cursor: pointer; font-size: 18px; }
+#attach-chip { display: none; margin: 0 18px; padding: 8px 12px; background: #262626; border: 1px solid #444; border-radius: 10px; font-size: 13px; align-items: center; gap: 10px; }
+#attach-chip button { background: none; border: none; color: #ff6b6b; cursor: pointer; font-size: 14px; }
 #chat-status { padding: 0 18px 10px; font-size: 13px; color: #999; background: #171717; }
 </style>
 </head>
@@ -68,7 +71,10 @@ webview.active { display: flex; }
     </div>
     <div id="messages"></div>
     <div id="chat-error"></div>
+    <div id="attach-chip"><span id="attach-name"></span><button id="attach-remove" title="Remove">✕</button></div>
     <div id="input-row">
+      <button id="attach-btn" title="File attach koro">📎</button>
+      <input type="file" id="file-input" style="display:none">
       <textarea id="chat-input" placeholder="Message likho... Enter = send, Shift+Enter = new line"></textarea>
       <button id="send-btn">Send</button>
     </div>
@@ -94,13 +100,16 @@ let accounts = JSON.parse(localStorage.getItem('claude_accounts')); if (!Array.i
   { id: 'acc_2', name: 'Claude 2' },
   { id: 'acc_3', name: 'Claude 3' }
 ];
-let activeId = accounts[0] && accounts[0].id;
+let activeId = localStorage.getItem('claude_active_id');
+if (!accounts.some(a => a.id === activeId)) activeId = accounts[0] && accounts[0].id;
+if (activeId) localStorage.setItem('claude_active_id', activeId);
 let mode = localStorage.getItem('claude_mode') || 'chat';
 let history = JSON.parse(localStorage.getItem('claude_chat_history') || '[]');
 let convs = JSON.parse(localStorage.getItem('claude_convs') || '{}');
 let sending = false;
 const webviewReady = {};
 
+function setActive(id) { activeId = id; localStorage.setItem('claude_active_id', id); }
 function saveAccounts() { localStorage.setItem('claude_accounts', JSON.stringify(accounts)); }
 function saveHistory() { localStorage.setItem('claude_chat_history', JSON.stringify(history.slice(-500))); }
 function saveConvs() { localStorage.setItem('claude_convs', JSON.stringify(convs)); }
@@ -140,7 +149,7 @@ function render() {
     btn.onclick = (e) => {
       if (e.target.classList.contains('del-btn')) { if (confirm(acc.name + ' delete korba?')) removeAccount(acc.id); }
       else {
-        activeId = acc.id; render(); setMode(mode);
+        setActive(acc.id); render(); setMode(mode);
         if (mode === 'web') {
           const sb2 = document.getElementById('sidebar'), fl2 = document.getElementById('menu-btn-float');
           sb2.classList.add('hidden'); fl2.style.display = 'block';
@@ -170,12 +179,12 @@ function removeAccount(id) {
   const view = document.getElementById('view_' + id);
   if (view) view.remove();
   delete convs[id]; saveConvs();
-  if (activeId === id) activeId = accounts[0] && accounts[0].id;
+  if (activeId === id) setActive(accounts[0] && accounts[0].id);
   saveAccounts(); render(); setMode(mode);
 }
 addBtn.onclick = () => {
   const newAcc = { id: 'acc_' + Date.now(), name: 'Claude ' + (accounts.length + 1) };
-  accounts.push(newAcc); activeId = newAcc.id; saveAccounts(); render(); setMode(mode);
+  accounts.push(newAcc); setActive(newAcc.id); saveAccounts(); render(); setMode(mode);
 };
 const sb = document.getElementById('sidebar'), fl = document.getElementById('menu-btn-float');
 function toggleSb() { sb.classList.toggle('hidden'); fl.style.display = sb.classList.contains('hidden') ? 'block' : 'none'; }
@@ -194,9 +203,19 @@ document.getElementById('clear-btn').onclick = () => {
 };
 
 function showError(text) {
-  errorEl.innerHTML = esc(text) + '<button class="small-btn" id="err-web-btn">Open Claude web</button>';
+  errorEl.innerHTML = esc(text) +
+    '<button class="small-btn" id="err-next-btn">Next account e jao</button>' +
+    '<button class="small-btn" id="err-web-btn">Open Claude web</button>';
   errorEl.style.display = 'block';
   document.getElementById('err-web-btn').onclick = () => setMode('web');
+  document.getElementById('err-next-btn').onclick = () => {
+    if (!accounts.length) return;
+    const i = accounts.findIndex(a => a.id === activeId);
+    const next = accounts[(i + 1) % accounts.length];
+    setActive(next.id); render(); setMode(mode); hideError();
+    statusEl.textContent = 'Account bodle ' + next.name + ' kora holo. Ekhon abar message pathao.';
+    inputEl.focus();
+  };
 }
 function hideError() { errorEl.style.display = 'none'; errorEl.innerHTML = ''; }
 
@@ -284,14 +303,51 @@ function injectedSend(prompt, savedConv) {
   })()`;
 }
 
+let attached = null; // { name, text }
+const fileInput = document.getElementById('file-input');
+const chipEl = document.getElementById('attach-chip');
+function clearAttach() { attached = null; chipEl.style.display = 'none'; fileInput.value = ''; }
+document.getElementById('attach-remove').onclick = clearAttach;
+document.getElementById('attach-btn').onclick = () => fileInput.click();
+fileInput.onchange = async () => {
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) return;
+  const textExt = /\.(txt|md|srt|json|csv|js|ts|html|css|py|xml|log|ini|yml|yaml)$/i;
+  const isText = (file.type && file.type.indexOf('text/') === 0) || file.type === 'application/json' || textExt.test(file.name);
+  if (!isText) {
+    clearAttach();
+    showError('Ei file ta ekhono support kore na (' + file.name + '). Shudhu text file (txt, md, srt, json, csv, code) attach kora jabe, chhobi ba binary file na.');
+    return;
+  }
+  if (file.size > 500 * 1024) {
+    clearAttach();
+    showError('File ta onek boro (' + file.name + '). 500 KB er niche text file dao.');
+    return;
+  }
+  try {
+    const content = await file.text();
+    if (content.indexOf('\u0000') !== -1) throw new Error('binary');
+    attached = { name: file.name, text: content };
+    document.getElementById('attach-name').textContent = '📎 ' + file.name;
+    chipEl.style.display = 'flex';
+    hideError();
+  } catch (e) {
+    clearAttach();
+    showError('File ta pora jay ni (' + file.name + '). Text file kina check koro.');
+  }
+};
+
 async function sendMessage() {
-  const text = inputEl.value.trim();
+  const typed = inputEl.value.trim();
+  const text = attached
+    ? (typed ? typed + '\n\n' : '') + '--- File: ' + attached.name + ' ---\n' + attached.text
+    : typed;
   if (!text || sending) return;
   const acc = activeAccount();
   if (!acc) return;
   hideError();
   sending = true; sendBtn.disabled = true;
-  inputEl.value = '';
+  inputEl.value = ''; clearAttach();
 
   const saved = convs[acc.id] || null;
   let prompt = text;
