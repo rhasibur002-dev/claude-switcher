@@ -31,10 +31,10 @@ body { display: flex; height: 100vh; background: #0a0a0a; color: #ededed; overfl
 .acc-btn.active .del-btn:hover { background: rgba(220,60,60,.18); color: #dc2626; }
 #add-btn { margin-top: 10px; padding: 10px; background: #141414; color: #ededed; border: 1px dashed #404040; border-radius: 8px; cursor: pointer; font-size: 14px; }
 #main { flex: 1; position: relative; display: flex; flex-direction: column; min-width: 0; }
-#views-container { flex: 1; position: relative; background: #0a0a0a; display: none; }
-#views-container.show { display: block; }
+#views-container { position: absolute; right: 0; bottom: 0; width: 2px; height: 2px; overflow: hidden; opacity: 0; pointer-events: none; background: #0a0a0a; }
+#views-container.show { position: relative; flex: 1; width: auto; height: auto; opacity: 1; pointer-events: auto; }
 webview { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; visibility: hidden; opacity: 0; pointer-events: none; z-index: 0; }
-webview.active { visibility: visible; opacity: 1; pointer-events: auto; z-index: 1; }
+body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: auto; z-index: 1; }
 #loading-overlay { position: absolute; inset: 0; z-index: 2; display: none; align-items: center; justify-content: center; background: #0a0a0a; color: #a3a3a3; font-size: 15px; }
 #loading-overlay.show { display: flex; }
 #chat-pane { flex: 1; display: none; flex-direction: column; background: #0a0a0a; min-height: 0; }
@@ -77,6 +77,21 @@ webview.active { visibility: visible; opacity: 1; pointer-events: auto; z-index:
 #attach-btn { padding: 0 16px; background: #1a1a1a; color: #ededed; border: 1px solid #262626; border-radius: 12px; cursor: pointer; font-size: 18px; }
 #attach-chip { display: none; margin: 0 18px; padding: 8px 12px; background: #1a1a1a; border: 1px solid #262626; border-radius: 10px; font-size: 13px; align-items: center; gap: 10px; }
 #attach-chip button { background: none; border: none; color: #ff6b6b; cursor: pointer; font-size: 14px; }
+#dl-btn { position: relative; }
+#dl-panel { display: none; position: fixed; top: 58px; right: 14px; z-index: 200; width: 340px; max-height: 70vh; overflow-y: auto; background: #161616; border: 1px solid #333; border-radius: 14px; padding: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.6); }
+#dl-panel.show { display: block; }
+#dl-panel h3 { font-size: 15px; margin-bottom: 10px; }
+.dl-folder-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+#dl-folder { flex: 1; min-width: 0; font-size: 12px; color: #a3a3a3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dl-ask-row { display: flex; gap: 8px; align-items: center; font-size: 13px; color: #d4d4d4; margin-bottom: 12px; cursor: pointer; }
+.dl-item { border-top: 1px solid #262626; padding: 10px 0; }
+.dl-name { font-size: 13px; font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dl-status { font-size: 12px; color: #a3a3a3; margin: 3px 0 6px; }
+.dl-bar { height: 5px; background: #262626; border-radius: 3px; overflow: hidden; margin-bottom: 6px; }
+.dl-fill { height: 100%; background: #4ade80; width: 0; }
+.dl-actions { display: flex; gap: 6px; }
+.dl-actions button { padding: 4px 10px; background: #1f1f1f; color: #ededed; border: 1px solid #333; border-radius: 14px; cursor: pointer; font-size: 12px; }
+#dl-empty { font-size: 13px; color: #737373; }
 #chat-status { padding: 0 18px 10px; font-size: 13px; color: #737373; background: #141414; }
 </style>
 </head>
@@ -98,7 +113,7 @@ webview.active { visibility: visible; opacity: 1; pointer-events: auto; z-index:
       <button class="nav-btn" id="nav-home" title="Home">&#8962;</button>
     </div>
     <div id="account-label"><span>Account:</span> <span class="who" id="chat-who"></span></div>
-    <div id="header-right"><button class="small-btn" id="new-chat-btn" title="New chat">+ New chat</button></div>
+    <div id="header-right"><button class="small-btn" id="dl-btn" title="Downloads">⬇</button>&nbsp;<button class="small-btn" id="new-chat-btn" title="New chat">+ New chat</button></div>
   </div>
   <div id="chat-pane">
     <div id="messages"></div>
@@ -116,6 +131,12 @@ webview.active { visibility: visible; opacity: 1; pointer-events: auto; z-index:
   <div id="views-container"><div id="loading-overlay">Load hocche...</div></div>
 </div>
 <button id="menu-btn-float" title="Accounts">☰</button>
+<div id="dl-panel">
+  <h3>Downloads</h3>
+  <div class="dl-folder-row"><span id="dl-folder">Folder choose kora hoy ni</span><button class="small-btn" id="dl-pick">Folder choose</button></div>
+  <label class="dl-ask-row"><input type="checkbox" id="dl-ask"> Protibar save dialog dekhao</label>
+  <div id="dl-list"><div id="dl-empty">Ekhono kono download hoy ni</div></div>
+</div>
 <script>
 const accountListEl = document.getElementById('account-list');
 const viewsContainer = document.getElementById('views-container');
@@ -135,19 +156,22 @@ if (!Array.isArray(accounts) || !accounts.length) accounts = [
   { id: 'acc_2', name: 'Claude 2' },
   { id: 'acc_3', name: 'Claude 3' }
 ];
-accounts.forEach((a, i) => { if (/^Claude [0-9]+$/.test(a.name)) a.name = 'Claude ' + (i + 1); });
+accounts = accounts.filter(a => a && a.id); accounts.forEach((a, i) => { if (!a.name || /^Claude [0-9]+$/.test(a.name)) a.name = 'Claude ' + (i + 1); }); if (!accounts.length) accounts = [{ id: 'acc_1', name: 'Claude 1' }];
 let activeId = localStorage.getItem('claude_active_id');
 if (!accounts.some(a => a.id === activeId)) activeId = accounts[0] && accounts[0].id;
 if (activeId) localStorage.setItem('claude_active_id', activeId);
-let mode = localStorage.getItem('claude_mode') || 'chat';
+let mode = localStorage.getItem('claude_mode') === 'web' ? 'web' : 'chat';
 function isAutoName(name) { return !name || /^Claude\s+\d+$/i.test(String(name).trim()); }
 function displayName(acc) {
   if (!acc) return '';
   if (!isAutoName(acc.name)) return acc.name;
   return 'Claude ' + (accounts.indexOf(acc) + 1);
 }
-let history = JSON.parse(localStorage.getItem('claude_chat_history') || '[]');
-let convs = JSON.parse(localStorage.getItem('claude_convs') || '{}');
+let history = []; try { history = JSON.parse(localStorage.getItem('claude_chat_history') || '[]'); } catch (e) { history = []; }
+if (!Array.isArray(history)) history = [];
+history = history.filter(m => m && typeof m === 'object' && typeof m.text === 'string');
+let convs = {}; try { convs = JSON.parse(localStorage.getItem('claude_convs') || '{}'); } catch (e) { convs = {}; }
+if (!convs || typeof convs !== 'object' || Array.isArray(convs)) convs = {};
 let sending = false;
 const webviewReady = {};
 const loadState = {};
@@ -173,7 +197,11 @@ function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&
 // Safe rich rendering, escape everything, only http/https URLs become
 // links or media. Markdown images and bare media URLs render inline.
 function mediaKind(url) {
-  const path = String(url).split(/[?#]/)[0].toLowerCase();
+  const s = String(url);
+  if (/^data:video\//i.test(s)) return 'video';
+  if (/^data:audio\//i.test(s)) return 'audio';
+  if (/^data:image\//i.test(s)) return 'image';
+  const path = s.split(/[?#]/)[0].toLowerCase();
   if (/\.(png|jpg|jpeg|gif|webp|svg|bmp|avif|ico)$/.test(path)) return 'image';
   if (/\.(mp4|webm|mov|m4v|ogv)$/.test(path)) return 'video';
   if (/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/.test(path)) return 'audio';
@@ -187,9 +215,13 @@ function mediaTag(kind, url, alt) {
   }
   if (!name) name = kind === 'image' ? 'image.png' : kind === 'video' ? 'video.mp4' : 'audio.mp3';
   const dl = '<a class="media-download" href="' + u + '" download="' + esc(name) + '">⬇ Download</a>';
-  if (kind === 'image') return '<img class="chat-media" src="' + u + '" alt="' + esc(alt || '') + '" loading="lazy">' + dl;
-  if (kind === 'video') return '<video class="chat-media" src="' + u + '" controls preload="metadata"></video>' + dl;
-  if (kind === 'audio') return '<audio class="chat-media" src="' + u + '" controls preload="metadata"></audio>' + dl;
+  if (kind === 'image') return '<img class="chat-media" src="' + u + '" alt="' + esc(alt || '') + '" loading="lazy" onerror="window.__mediaError && window.__mediaError(this)">' + dl;
+  const mimeMap = {mp4:'video/mp4',webm:'video/webm',mov:'video/quicktime',m4v:'video/x-m4v',ogv:'video/ogg',mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',m4a:'audio/mp4',flac:'audio/flac',aac:'audio/aac',opus:'audio/opus'};
+  const mime = (String(url).match(/^data:([^;,]+)/i) || [])[1] || mimeMap[fileExt(name)] || '';
+  const srcTag = '<source src="' + u + '"' + (mime ? ' type="' + esc(mime) + '"' : '') + '>';
+  const err = ' onerror="window.__mediaError && window.__mediaError(this)"';
+  if (kind === 'video') return '<video class="chat-media" controls playsinline preload="metadata"' + err + '>' + srcTag + '</video>' + dl;
+  if (kind === 'audio') return '<audio class="chat-media" controls preload="metadata"' + err + '>' + srcTag + '</audio>' + dl;
   return '';
 }
 
@@ -279,8 +311,9 @@ function artifactHtml(a) {
     preview = '<iframe sandbox="" srcdoc="' + esc(content) + '" title="' + esc(name) + '"></iframe>';
   } else if (url && ext === 'pdf') {
     preview = '<iframe sandbox="" src="' + esc(url) + '" title="' + esc(name) + '"></iframe>';
-  } else if (url && mediaKind(url)) {
-    preview = mediaTag(mediaKind(url), url, name);
+  } else if (url && (mediaKind(url) || /^(mp4|webm|mov|m4v|ogv|mp3|wav|ogg|m4a|flac|aac|opus|png|jpg|jpeg|gif|webp|bmp|avif|ico)$/.test(ext))) {
+    const urlKind = mediaKind(url) || (/^(mp4|webm|mov|m4v|ogv)$/.test(ext) ? 'video' : /^(mp3|wav|ogg|m4a|flac|aac|opus)$/.test(ext) ? 'audio' : 'image');
+    preview = mediaTag(urlKind, url, name);
     return '<div class="artifact">' + preview + '</div>';
   } else if (ext === 'pdf' && (content || url)) {
     preview = '<iframe sandbox="" src="' + esc(content ? artifactDataUrl(Object.assign({}, a, { name: name, type: 'application/pdf' })) : url) + '" title="' + esc(name) + '"></iframe>';
@@ -358,6 +391,8 @@ function updateOverlay() {
 }
 function setMode(m) {
   mode = m;
+  document.body.className = 'mode-' + m;
+  if (m === 'chat') document.querySelectorAll('webview').forEach(w => { if (w.id !== 'view_' + activeId) { w.remove(); delete webviewReady[w.id.replace('view_','')]; } });
   localStorage.setItem('claude_mode', m);
   document.getElementById('mode-chat').className = 'mode-btn' + (m === 'chat' ? ' active' : '');
   document.getElementById('mode-web').className = 'mode-btn' + (m === 'web' ? ' active' : '');
@@ -423,18 +458,23 @@ async function copyText(text, btn) {
   btn.textContent = ok ? 'Copied ✓' : 'Copy hoy ni';
   setTimeout(() => { btn.textContent = old; }, 1400);
 }
+function fmtElapsed(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return s + 's';
+  return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+}
 function renderMessages() {
   messagesEl.innerHTML = '';
-  history.forEach(m => {
+  history.slice(-200).forEach(m => { try {
     const who = m.role === 'user' ? 'You' : (m.account || 'Claude');
     const div = document.createElement('div');
     div.className = 'msg ' + m.role;
-    div.innerHTML = '<div class="meta">' + esc(who) + '</div>' + renderRich(m.text) + artifactsHtml(m.artifacts) + attachedMediaHtml(m.media) +
+    div.innerHTML = '<div class="meta">' + esc(who) + (m.elapsed ? ' · ⏱ ' + fmtElapsed(m.elapsed) : '') + '</div>' + renderRich(m.text) + artifactsHtml(m.artifacts) + attachedMediaHtml(m.media) +
       '<div class="msg-actions"><button class="copy-btn">Copy</button><button class="reply-btn">Reply</button></div>';
     div.querySelector('.copy-btn').onclick = (e) => copyText(m.text, e.target);
     div.querySelector('.reply-btn').onclick = () => setReply(who, m.text);
     messagesEl.appendChild(div);
-  });
+  } catch (e) {} });
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
@@ -478,9 +518,10 @@ function render() {
       if (name && name.trim()) { acc.name = name.trim(); saveAccounts(); render(); setMode(mode); }
     };
     accountListEl.appendChild(btn);
-    // Preload every account webview, active first, rest staggered.
+    // Preload other accounts only in Web mode. In Chat mode extra live
+    // guests can paint white over the whole window on Windows.
     if (acc.id === activeId) ensureWebview(acc);
-    else if (!document.getElementById('view_' + acc.id) && !preloadScheduled[acc.id]) {
+    else if (mode === 'web' && !document.getElementById('view_' + acc.id) && !preloadScheduled[acc.id]) {
       preloadScheduled[acc.id] = true;
       setTimeout(() => { delete preloadScheduled[acc.id]; if (accounts.some(a => a.id === acc.id)) { ensureWebview(acc); render(); } }, 250 * (i + 1));
     } else {
@@ -1092,10 +1133,19 @@ async function sendMessage() {
 
   const live = document.createElement('div');
   live.className = 'msg assistant';
-  live.innerHTML = '<div class="meta">' + esc(accLabel) + '</div><span class="live-text">...</span>';
+  live.innerHTML = '<div class="meta">' + esc(accLabel) + ' · <span class="live-timer">⏱ 0s</span></div><span class="live-text">...</span>';
   messagesEl.appendChild(live);
   messagesEl.scrollTop = messagesEl.scrollHeight;
   const liveText = live.querySelector('.live-text');
+  const liveTimer = live.querySelector('.live-timer');
+  const sendStartedAt = Date.now();
+  const tickTimer = () => {
+    const label = '⏱ ' + fmtElapsed(Date.now() - sendStartedAt);
+    if (liveTimer) liveTimer.textContent = label;
+    statusEl.textContent = accLabel + ' kaj korche... ' + label;
+  };
+  tickTimer();
+  const timerId = setInterval(tickTimer, 500);
   let streamed = '';
 
   const webview = document.getElementById('view_' + acc.id);
@@ -1147,7 +1197,7 @@ async function sendMessage() {
       if (c.content && c.content.length > 4000000) delete c.content;
       return c;
     });
-    history.push({ role: 'assistant', text: result.text || '', account: accLabel, ts: Date.now(), artifacts: storedArtifacts.length ? storedArtifacts : undefined });
+    history.push({ role: 'assistant', text: result.text || '', account: accLabel, ts: Date.now(), elapsed: Date.now() - sendStartedAt, artifacts: storedArtifacts.length ? storedArtifacts : undefined });
     saveHistory(); renderMessages();
     const dbg = result.debug || {};
     statusEl.textContent = 'tools: ' + (dbg.toolsSent ? 'sent' : 'not sent') +
@@ -1178,6 +1228,7 @@ async function sendMessage() {
       delete convs[acc.id]; saveConvs();
     }
   } finally {
+    clearInterval(timerId);
     if (webview) webview.removeEventListener('console-message', onConsole);
     sending = false; sendBtn.disabled = false;
     inputEl.focus();
@@ -1201,6 +1252,86 @@ sendBtn.onclick = sendMessage;
 inputEl.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
+
+window.__mediaError = function (el) {
+  if (el.dataset.errShown) return; el.dataset.errShown = '1';
+  const note = document.createElement('div');
+  note.style.cssText = 'font-size:13px;color:#f0a35e;margin:6px 0';
+  note.textContent = 'Media play hoy ni, niche Download kore dekho.';
+  el.after(note);
+};
+// ---- Downloads panel ----
+const dlPanel = document.getElementById('dl-panel');
+const dlListEl = document.getElementById('dl-list');
+const dlFolderEl = document.getElementById('dl-folder');
+const dlAskEl = document.getElementById('dl-ask');
+let dlFolder = localStorage.getItem('dl_folder') || '';
+dlAskEl.checked = localStorage.getItem('dl_ask') === '1' || !dlFolder;
+const downloads = []; // {id,name,status,received,total,path,url,ts}
+let ipc = null;
+try { if (typeof require === 'function') ipc = require('electron').ipcRenderer; } catch (e) {}
+function dlSettingsSend() {
+  dlFolderEl.textContent = dlFolder || 'Folder choose kora hoy ni';
+  dlFolderEl.title = dlFolder;
+  localStorage.setItem('dl_folder', dlFolder);
+  localStorage.setItem('dl_ask', dlAskEl.checked ? '1' : '0');
+  if (ipc) { try { ipc.send('dl-settings', { folder: dlFolder, ask: dlAskEl.checked }); } catch (e) {} }
+}
+function dlRender() {
+  if (!downloads.length) { dlListEl.innerHTML = '<div id="dl-empty">Ekhono kono download hoy ni</div>'; return; }
+  dlListEl.innerHTML = downloads.slice().reverse().map(d => {
+    const pct = d.total > 0 ? Math.round(d.received / d.total * 100) : (d.status === 'completed' ? 100 : 0);
+    const st = d.status === 'completed' ? 'Download hoye geche' :
+      d.status === 'progressing' ? ('Download hocche ' + pct + '%') :
+      d.status === 'cancelled' ? 'Cancel hoyeche' :
+      d.status === 'interrupted' ? 'Majhkhane theme geche' : 'Shuru hoyeche';
+    return '<div class="dl-item"><div class="dl-name" title="' + esc(d.name) + '">' + esc(d.name) + '</div>' +
+      '<div class="dl-status">' + st + (d.path ? ' · ' + esc(d.path) : '') + '</div>' +
+      '<div class="dl-bar"><div class="dl-fill" style="width:' + pct + '%"></div></div>' +
+      '<div class="dl-actions">' +
+      (d.path ? '<button data-dl-open="' + d.id + '">Open</button><button data-dl-folder="' + d.id + '">Folder</button>' : '') +
+      (d.url ? '<button data-dl-again="' + d.id + '">Abar save</button>' : '') +
+      '</div></div>';
+  }).join('');
+  dlListEl.querySelectorAll('[data-dl-open]').forEach(b => b.onclick = () => { const d = downloads.find(x => x.id == b.dataset.dlOpen); if (d && ipc) ipc.invoke('dl-open', d.path).catch(() => {}); });
+  dlListEl.querySelectorAll('[data-dl-folder]').forEach(b => b.onclick = () => { const d = downloads.find(x => x.id == b.dataset.dlFolder); if (d && ipc) ipc.invoke('dl-show', d.path).catch(() => {}); });
+  dlListEl.querySelectorAll('[data-dl-again]').forEach(b => b.onclick = () => { const d = downloads.find(x => x.id == b.dataset.dlAgain); if (d && d.url) { const a = document.createElement('a'); a.href = d.url; a.download = d.name; document.body.appendChild(a); a.click(); a.remove(); } });
+}
+function dlAdd(name, url) {
+  const d = { id: Date.now() + Math.random(), name: name || 'file', status: 'started', received: 0, total: 0, path: '', url: url || '', ts: Date.now() };
+  downloads.push(d); dlRender(); return d;
+}
+document.getElementById('dl-btn').onclick = (e) => { e.stopPropagation(); dlPanel.classList.toggle('show'); };
+document.addEventListener('click', (e) => { if (!dlPanel.contains(e.target) && e.target.id !== 'dl-btn') dlPanel.classList.remove('show'); });
+document.getElementById('dl-pick').onclick = async () => {
+  if (!ipc) { statusEl.textContent = 'Folder choose korte app update (asar) lagbe, ekhon protibar save dialog asbe.'; return; }
+  try {
+    const folder = await ipc.invoke('dl-pick-folder');
+    if (folder) { dlFolder = folder; dlAskEl.checked = false; dlSettingsSend(); }
+  } catch (e) { statusEl.textContent = 'Folder choose kora jay ni, app update (asar) lagte pare.'; }
+};
+dlAskEl.onchange = dlSettingsSend;
+dlSettingsSend(); dlRender();
+// Chat file Download buttons: record, let the download itself proceed
+// (main process shows save dialog or uses the chosen folder).
+document.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('a[download]');
+  if (!a) return;
+  dlAdd(a.getAttribute('download') || 'file', a.href);
+}, true);
+if (ipc) {
+  ipc.on('dl-event', (event, info) => {
+    let d = downloads.find(x => x.mainId === info.id) ||
+      downloads.slice().reverse().find(x => !x.mainId && x.name === info.name && Date.now() - x.ts < 30000);
+    if (!d) d = dlAdd(info.name, info.url || '');
+    d.mainId = info.id; d.name = info.name || d.name;
+    d.status = info.state; d.received = info.received || 0; d.total = info.total || 0;
+    if (info.path) d.path = info.path;
+    if (info.url && !d.url) d.url = info.url;
+    dlRender();
+  });
+}
+
 
 render();
 setMode(mode);
