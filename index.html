@@ -578,6 +578,15 @@ function injectedSend(prompt, savedConv) {
     // downloadable file card for the rest.
     const artifacts = [];
     const artifactByKey = {};
+    const debug = { toolsSent: false, toolsFallback: false, toolNames: [], presentedPaths: [], wiggleFiles: [], note: '' };
+    const presentedPaths = [];
+    function noteTool(name) { if (name && debug.toolNames.indexOf(name) === -1) debug.toolNames.push(name); }
+    function notePath(path) {
+      if (typeof path !== 'string' || !path) return;
+      if (presentedPaths.indexOf(path) === -1) presentedPaths.push(path);
+      if (debug.presentedPaths.indexOf(path) === -1) debug.presentedPaths.push(path);
+    }
+    function baseName(path) { return String(path || '').split('/').filter(Boolean).pop() || 'file'; }
     function artStr(v) {
       if (v == null) return '';
       if (typeof v === 'string') return v;
@@ -586,6 +595,7 @@ function injectedSend(prompt, savedConv) {
     function addArtifact(raw) {
       if (!raw || typeof raw !== 'object') return null;
       const content = artStr(raw.content != null ? raw.content :
+        raw.file_text != null ? raw.file_text :
         raw.text_content != null ? raw.text_content :
         raw.code != null ? raw.code :
         raw.source != null && typeof raw.source === 'string' ? raw.source :
@@ -594,18 +604,20 @@ function injectedSend(prompt, savedConv) {
       const url = raw.url || raw.download_url || raw.file_url || raw.href ||
         (typeof raw.src === 'string' ? raw.src : '') || '';
       if (!content && !url) return null;
-      const name = raw.name && /\.[a-z0-9]{1,10}$/i.test(raw.name) ? raw.name :
+      const name = raw.name && /\\.[a-z0-9]{1,10}$/i.test(raw.name) ? raw.name :
         raw.filename || raw.file_name ||
+        (raw.path ? baseName(raw.path) : '') ||
         (raw.title ? String(raw.title) : '') ||
         (raw.name ? String(raw.name) : '') || 'file';
       const type = raw.type && String(raw.type).indexOf('/') !== -1 ? raw.type :
         raw.mime || raw.mime_type || raw.content_type || raw.artifact_type || '';
-      const key = raw.id || raw.uuid || raw.artifact_id || ('name:' + name);
+      const key = raw.id || raw.uuid || raw.artifact_id || (raw.path ? 'path:' + raw.path : 'name:' + name);
       const art = {
         id: raw.id || raw.uuid || raw.artifact_id || undefined,
         name: name, type: type || undefined,
         language: raw.language || raw.lang || raw.format || undefined,
         content: content || undefined, url: url || undefined,
+        path: raw.path || undefined,
         encoding: raw.encoding || undefined
       };
       const old = artifactByKey[key];
@@ -616,6 +628,8 @@ function injectedSend(prompt, savedConv) {
         if (art.name && art.name !== 'file') old.name = art.name;
         if (art.type) old.type = art.type;
         if (art.language) old.language = art.language;
+        if (art.path) old.path = art.path;
+        if (art.encoding) old.encoding = art.encoding;
         return old;
       }
       artifactByKey[key] = art;
@@ -624,9 +638,52 @@ function injectedSend(prompt, savedConv) {
     }
     function applyToolInput(toolName, input) {
       if (!input || typeof input !== 'object') return;
+      noteTool(toolName);
+      const tn = String(toolName || '').toLowerCase();
+      // present_files / display: paths only, bytes come from wiggle download.
+      if (/present_files|present_file|display/.test(tn) || Array.isArray(input.filepaths) || Array.isArray(input.file_paths) || Array.isArray(input.paths)) {
+        const list = input.filepaths || input.file_paths || input.paths || input.files || (input.path ? [input.path] : []);
+        (Array.isArray(list) ? list : [list]).forEach(x => notePath(typeof x === 'string' ? x : (x && (x.path || x.filepath || x.file_path))));
+        return;
+      }
+      // create_file: { path, file_text }
+      if (/create_file|write_file|createfile/.test(tn) || (input.path && input.file_text != null)) {
+        if (input.path) notePath(input.path);
+        addArtifact({ name: baseName(input.path), path: input.path, content: input.file_text != null ? String(input.file_text) : '' });
+        return;
+      }
+      // str_replace edit on a known file, else queue path for wiggle fetch.
+      if (/str_replace|edit_file/.test(tn) || (input.path && (input.old_str != null || input.new_str != null))) {
+        if (input.path) notePath(input.path);
+        const old = artifactByKey['path:' + input.path] || artifactByKey['name:' + baseName(input.path)];
+        if (old && old.content && input.old_str != null) {
+          old.content = old.content.split(String(input.old_str)).join(String(input.new_str || ''));
+        }
+        return;
+      }
+      // bash_tool: parse heredoc / cat > file / cp to outputs, queue paths.
+      if (/bash|shell|exec/.test(tn) || typeof input.command === 'string' && tn) {
+        const cmd = String(input.command || input.cmd || input.script || '');
+        const heredoc = cmd.match(/cat\\s*>\\s*([^\\s;|]+)\\s*<<\\s*['"]?([A-Za-z0-9_]+)['"]?\\n([\\s\\S]*?)\\n\\2\\b/);
+        if (heredoc) {
+          notePath(heredoc[1].replace(/^['"]|['"]$/g, ''));
+          addArtifact({ name: baseName(heredoc[1]), path: heredoc[1].replace(/^['"]|['"]$/g, ''), content: heredoc[3] });
+        }
+        const redir = cmd.match(/(?:^|[;&|]\\s*)(?:cat|tee|printf|echo)[^;&|]*?>\\s*(\\/mnt\\/user-data\\/outputs\\/[^\\s;|]+|\\/home\\/claude\\/[^\\s;|]+)/g);
+        if (redir) redir.forEach(s => { const m = s.match(/(\\/mnt\\/user-data\\/outputs\\/[^\\s;|]+|\\/home\\/claude\\/[^\\s;|]+)/); if (m) notePath(m[1].replace(/^['"]|['"]$/g, '')); });
+        const cp = cmd.match(/\\b(?:cp|mv)\\s+(?:-\\w+\\s+)*([^\\s;|]+)\\s+(\\/mnt\\/user-data\\/outputs\\/?[^\\s;|]*)/);
+        if (cp) {
+          let dest = cp[2];
+          if (dest.endsWith('/')) dest += baseName(cp[1]);
+          notePath(dest);
+        }
+        const outs = cmd.match(/\\/mnt\\/user-data\\/outputs\\/[A-Za-z0-9._\\-/]+/g);
+        if (outs) outs.forEach(x => notePath(x));
+        return;
+      }
       const isArtifactTool = /artifact/i.test(toolName || '') ||
         input.command === 'create' || input.command === 'update' || input.command === 'rewrite';
-      if (!isArtifactTool && input.content == null && !input.filename && !input.file_name) return;
+      if (!isArtifactTool && input.content == null && input.file_text == null && !input.filename && !input.file_name && !input.path) return;
       if (input.command === 'update' && (input.old_str != null || input.new_str != null)) {
         const key = input.id || input.uuid || ('name:' + (input.title || input.name || 'file'));
         const old = artifactByKey[key];
@@ -653,8 +710,17 @@ function injectedSend(prompt, savedConv) {
         !!((obj.mime || obj.mime_type || obj.content_type) &&
            (obj.content != null || obj.url || obj.download_url || obj.file_url));
       if (fileLike) addArtifact(obj);
+      if (type === 'tool_use' || type === 'tool_call') noteTool(obj.name);
       if ((type === 'tool_use' || type === 'tool_call') && obj.input && typeof obj.input === 'object') {
         applyToolInput(obj.name, obj.input);
+      }
+      // tool_result display_content often carries presented file paths/urls.
+      const dc = obj.display_content || obj.displayContent;
+      if (dc) {
+        const dcText = typeof dc === 'string' ? dc : JSON.stringify(dc);
+        const pm = dcText.match(/\\/mnt\\/user-data\\/outputs\\/[A-Za-z0-9._\\-\\/]+/g);
+        if (pm) pm.forEach(x => notePath(x));
+        if (typeof dc === 'object') scanArtifacts(dc, depth + 1, 'files');
       }
       Object.keys(obj).forEach(k => {
         if (k === 'organization' || k === 'org') return;
@@ -676,8 +742,12 @@ function injectedSend(prompt, savedConv) {
     // Last message uuid of a conversation, from whichever field shape the
     // endpoint returns, current_leaf_message_uuid, a leaf object, or the
     // final entry of chat_messages / messages.
+    const CONV_QS = '?tree=true&rendering_mode=messages&render_all_tools=true';
+    async function fetchConversation() {
+      return await (await req('/api/organizations/' + org + '/chat_conversations/' + conv + CONV_QS)).json();
+    }
     async function fetchLeaf() {
-      const j = await (await req('/api/organizations/' + org + '/chat_conversations/' + conv)).json();
+      const j = await fetchConversation();
       if (uuidLike(j.current_leaf_message_uuid)) return j.current_leaf_message_uuid;
       if (j.current_leaf_message && uuidLike(j.current_leaf_message.uuid)) return j.current_leaf_message.uuid;
       const msgs = Array.isArray(j.chat_messages) ? j.chat_messages
@@ -692,7 +762,7 @@ function injectedSend(prompt, savedConv) {
     // Recover artifacts/files from the newest assistant message, in case
     // the stream carried them only as stored content blocks.
     async function fetchMessageArtifacts(parentUuid) {
-      const j = await (await req('/api/organizations/' + org + '/chat_conversations/' + conv)).json();
+      const j = await fetchConversation();
       const msgs = Array.isArray(j.chat_messages) ? j.chat_messages
         : (Array.isArray(j.messages) ? j.messages : []);
       for (let i = msgs.length - 1; i >= 0; i--) {
@@ -705,6 +775,33 @@ function injectedSend(prompt, savedConv) {
         return;
       }
     }
+    // Wiggle sandbox files: list outputs, download presented/new files.
+    async function wiggleList() {
+      try {
+        const r = await fetch('/api/organizations/' + org + '/conversations/' + conv + '/wiggle/list-files?prefix=' + encodeURIComponent('/mnt/user-data/outputs/'), { credentials: 'include' });
+        if (!r.ok) return [];
+        const j = await r.json();
+        const arr = Array.isArray(j) ? j : (j.files || j.items || j.data || []);
+        return arr.map(x => typeof x === 'string' ? x : (x && (x.path || x.filepath || x.name))).filter(Boolean)
+          .map(x => x.indexOf('/') === 0 ? x : '/mnt/user-data/outputs/' + x);
+      } catch (e) { return []; }
+    }
+    async function wiggleDownload(path) {
+      const url = '/api/organizations/' + org + '/conversations/' + conv + '/wiggle/download-file?path=' + encodeURIComponent(path);
+      const r = await fetch(url, { credentials: 'include' });
+      if (!r.ok) throw new Error('wiggle HTTP ' + r.status);
+      const blob = await r.blob();
+      const name = baseName(path);
+      if (blob.size > 8 * 1024 * 1024) {
+        addArtifact({ name: name, path: path, type: blob.type || undefined, url: 'https://claude.ai' + url });
+        return;
+      }
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 32768));
+      addArtifact({ name: name, path: path, type: blob.type || undefined, content: btoa(bin), encoding: 'base64' });
+    }
+    let outputsBefore = [];
     try {
       if (!org) {
         const orgs = await (await req('/api/organizations')).json();
@@ -731,18 +828,45 @@ function injectedSend(prompt, savedConv) {
         }
       }
 
-      async function doCompletion(parentUuid) {
-        const res = await req('/api/organizations/' + org + '/chat_conversations/' + conv + '/completion', {
-          method: 'POST',
-          body: JSON.stringify({
-            prompt: prompt,
-            parent_message_uuid: parentUuid,
-            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Dhaka',
-            attachments: [],
-            files: [],
-            rendering_mode: 'messages'
-          })
-        });
+      outputsBefore = await wiggleList();
+      async function doCompletion(parentUuid, withTools) {
+        // Mirror the claude.ai web client. Without tools Claude cannot
+        // create artifacts/files at all, it only mentions a filename.
+        const body = {
+          prompt: prompt,
+          parent_message_uuid: parentUuid,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Dhaka',
+          personalized_styles: [{ type: 'default', key: 'Default', name: 'Normal', nameKey: 'normal_style_name', prompt: 'Normal\\n', summary: 'Default responses from Claude', summaryKey: 'normal_style_summary', isDefault: true }],
+          locale: navigator.language || 'en-US',
+          tools: withTools === false ? [] : [
+            { type: 'web_search_v0', name: 'web_search' },
+            { type: 'artifacts_v0', name: 'artifacts' },
+            { type: 'repl_v0', name: 'repl' }
+          ],
+          turn_message_uuids: { human_message_uuid: crypto.randomUUID(), assistant_message_uuid: crypto.randomUUID() },
+          attachments: [],
+          files: [],
+          sync_sources: [],
+          rendering_mode: 'messages'
+        };
+        if (withTools !== false) debug.toolsSent = true;
+        let res;
+        try {
+          res = await req('/api/organizations/' + org + '/chat_conversations/' + conv + '/completion', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+            body: JSON.stringify(body)
+          });
+        } catch (e) {
+          // Tools shape rejected (400/422): retry once without tools so
+          // plain chat still works, and say so in debug instead of faking.
+          if (withTools !== false && (e.status === 400 || e.status === 422)) {
+            debug.toolsFallback = true;
+            debug.note = 'tools payload rejected HTTP ' + e.status + ', retried without tools, file creation off this turn';
+            return doCompletion(parentUuid, false);
+          }
+          throw e;
+        }
         let lastAny = null, lastAssistant = null;
         const toolBlocks = {}; // stream index/id -> { name, partial, input }
         function note(v, isAssistant) {
@@ -799,6 +923,7 @@ function injectedSend(prompt, savedConv) {
             const cb = j.content_block || (j.delta && j.delta.content_block) || null;
             if (cb && (cb.type === 'tool_use' || cb.type === 'tool_call')) {
               const k = j.index != null ? 'i' + j.index : (cb.id || 'tool');
+              noteTool(cb.name);
               toolBlocks[k] = { name: cb.name || '', partial: '', input: cb.input || null };
               if (cb.input && Object.keys(cb.input).length) applyToolInput(cb.name, cb.input);
             }
@@ -858,7 +983,27 @@ function injectedSend(prompt, savedConv) {
       try { last = await fetchLeaf(); } catch (e) {}
       if (!last) last = out.lastAssistant || out.lastAny || (parent !== ROOT ? parent : null);
       try { await fetchMessageArtifacts(parent); } catch (e) {}
-      return { org: org, conv: conv, text: out.text, last: last, artifacts: artifacts };
+      // Download presented paths plus any new outputs files this turn.
+      try {
+        const after = await wiggleList();
+        debug.wiggleFiles = after;
+        const wanted = presentedPaths.slice();
+        after.forEach(x => { if (outputsBefore.indexOf(x) === -1 && wanted.indexOf(x) === -1) wanted.push(x); });
+        for (const path of wanted) {
+          const existing = artifactByKey['path:' + path];
+          // Binary outputs (zip/docx/xlsx/pdf/images) must come from
+          // wiggle even if create_file text was captured for a script.
+          const isBinary = /\\.(zip|rar|7z|pdf|docx|xlsx|pptx|png|jpg|jpeg|gif|webp|mp3|mp4|wav|ogg|webm|epub|apk|exe)$/i.test(path);
+          if (existing && existing.content && !isBinary) continue;
+          try { await wiggleDownload(path); } catch (e) {
+            if (!existing) debug.note = (debug.note ? debug.note + '; ' : '') + 'wiggle download fail ' + path + ' ' + (e && e.message || e);
+          }
+        }
+      } catch (e) {}
+      if (!artifacts.length && /\\.[a-z0-9]{2,5}\\b/i.test(out.text || '')) {
+        debug.note = (debug.note ? debug.note + '; ' : '') + 'Claude text e file er naam bolse kintu kono file/tool content ashe ni, fake file banano hoy ni';
+      }
+      return { org: org, conv: conv, text: out.text, last: last, artifacts: artifacts, debug: debug };
     } catch (e) {
       // Carry org/conv out with the error so the caller can still save a
       // newly created conversation instead of orphaning the session.
@@ -1020,7 +1165,12 @@ async function sendMessage() {
     });
     history.push({ role: 'assistant', text: result.text || '', account: accLabel, ts: Date.now(), artifacts: storedArtifacts.length ? storedArtifacts : undefined });
     saveHistory(); renderMessages();
-    statusEl.textContent = '';
+    const dbg = result.debug || {};
+    statusEl.textContent = 'tools: ' + (dbg.toolsSent ? 'sent' : 'not sent') +
+      (dbg.toolsFallback ? ' (rejected, fallback)' : '') +
+      ' | tool use: ' + ((dbg.toolNames && dbg.toolNames.length) ? dbg.toolNames.join(', ') : 'none') +
+      ' | files: ' + storedArtifacts.length +
+      (dbg.note ? ' | ' + dbg.note : '');
   } catch (err) {
     live.remove();
     let rawMsg = String(err && err.message ? err.message : err);
