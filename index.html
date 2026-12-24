@@ -54,6 +54,7 @@ webview.active { display: flex; }
 .msg a { color: inherit; text-decoration: underline; word-break: break-all; }
 .file-card{display:flex;align-items:center;gap:10px;margin:8px 0;padding:10px 12px;background:rgba(128,128,128,.12);border:1px solid rgba(128,128,128,.3);border-radius:12px;max-width:420px}.file-card .fc-icon{font-size:22px}.file-card .fc-main{flex:1;min-width:0}.file-card .fc-name{font-weight:bold;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.file-card .fc-type{font-size:11px;opacity:.7;text-transform:uppercase}
 .msg .media-link { font-size: 12px; opacity: .75; }
+.artifact{margin:8px 0}.artifact iframe{width:100%;height:340px;border:1px solid rgba(128,128,128,.35);border-radius:10px;background:#fff}.artifact pre,.code-block{white-space:pre-wrap;word-break:break-word;background:rgba(128,128,128,.12);border:1px solid rgba(128,128,128,.3);border-radius:10px;padding:10px;margin:8px 0;font-family:Consolas,monospace;font-size:13px;max-height:360px;overflow:auto}.artifact details{margin:4px 0}.artifact summary{cursor:pointer;font-size:13px;opacity:.8}
 .msg .media-download { display: inline-block; margin: 2px 0 8px; padding: 4px 12px; background: rgba(128,128,128,.18); border: 1px solid rgba(128,128,128,.35); border-radius: 20px; font-size: 12px; text-decoration: none; cursor: pointer; }
 #attach-preview img, #attach-preview video { max-height: 90px; max-width: 180px; border-radius: 8px; display: block; }
 #attach-preview audio { width: 220px; display: block; }
@@ -166,7 +167,7 @@ function saveHistory() {
   catch (e) {
     // Likely quota from media data URLs, keep text history, drop previews.
     try {
-      const stripped = history.slice(-500).map(m => m.media ? Object.assign({}, m, { media: { name: m.media.name, type: m.media.type } }) : m);
+      const stripped = history.slice(-500).map(m => { const c = Object.assign({}, m); if (c.media) c.media = { name: c.media.name, type: c.media.type }; if (Array.isArray(c.artifacts)) c.artifacts = c.artifacts.map(a => ({ name: a.name, type: a.type, url: a.url })); return c; });
       localStorage.setItem('claude_chat_history', JSON.stringify(stripped));
     } catch (e2) {}
   }
@@ -180,9 +181,9 @@ function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&
 // links or media. Markdown images and bare media URLs render inline.
 function mediaKind(url) {
   const path = String(url).split(/[?#]/)[0].toLowerCase();
-  if (/\.(png|jpg|jpeg|gif|webp)$/.test(path)) return 'image';
-  if (/\.(mp4|webm)$/.test(path)) return 'video';
-  if (/\.(mp3|wav|ogg)$/.test(path)) return 'audio';
+  if (/\.(png|jpg|jpeg|gif|webp|svg|bmp|avif|ico)$/.test(path)) return 'image';
+  if (/\.(mp4|webm|mov|m4v|ogv)$/.test(path)) return 'video';
+  if (/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/.test(path)) return 'audio';
   return null;
 }
 function mediaTag(kind, url, alt) {
@@ -203,8 +204,8 @@ const FILE_EXTS='zip|rar|7z|tar|gz|json|srt|vtt|pdf|txt|md|csv|tsv|doc|docx|xls|
 function fileExt(name){const m=String(name||'').split(/[?#]/)[0].toLowerCase().match(/\.([a-z0-9]{1,8})$/);return m?m[1]:'';}
 function fileIcon(ext){if(['zip','rar','7z','tar','gz'].includes(ext))return'🗜️';if(ext==='pdf')return'📕';if(['doc','docx','odt','rtf','txt','md'].includes(ext))return'📄';if(['xls','xlsx','ods','csv','tsv'].includes(ext))return'📊';if(['ppt','pptx','odp'].includes(ext))return'📽️';if(['srt','vtt'].includes(ext))return'🎬';if(ext==='json')return'🧾';return'📎';}
 function fileCard(url,label){let name=label&&/\.[a-z0-9]{1,8}$/i.test(label)?label:'';if(!name&&url.indexOf('data:')!==0){try{name=decodeURIComponent(String(url).split(/[?#]/)[0].split('/').pop()||'');}catch(e){}}if(!name)name=label||'file';const ext=fileExt(name)||fileExt(url);return '<div class="file-card"><span class="fc-icon">'+fileIcon(ext)+'</span><span class="fc-main"><div class="fc-name">'+esc(name)+'</div><div class="fc-type">'+esc(ext||'file')+' file</div></span><a class="media-download" href="'+esc(url)+'" download="'+esc(name)+'">⬇ Download</a></div>';}
-function isFileUrl(url){return new RegExp('\\.('+FILE_EXTS+')$','i').test(String(url).split(/[?#]/)[0]);}
-function renderRich(text) {
+function isFileUrl(url){const path=String(url).split(/[?#]/)[0];const last=path.split('/').pop()||'';return /^[^.][^/]*\.[a-z0-9]{1,10}$/i.test(last);}
+function renderRichInline(text) {
   const src = String(text == null ? '' : text);
   const re = /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"']+)/g;
   let out = '', last = 0, m;
@@ -234,13 +235,128 @@ function renderRich(text) {
   out += esc(src.slice(last));
   return out;
 }
+
+// Artifacts and generated files. Claude often sends these as tool_use
+// blocks or file objects in the stream, not as text, so they are collected
+// separately and rendered as previews plus downloadable file cards.
+const LANG_EXT = {svg:'svg',html:'html',htm:'html',json:'json',srt:'srt',vtt:'vtt',md:'md',markdown:'md',txt:'txt',text:'txt',csv:'csv',xml:'xml',css:'css',js:'js',javascript:'js',ts:'ts',typescript:'ts',jsx:'jsx',tsx:'tsx',py:'py',python:'py',java:'java',c:'c',cpp:'cpp',cs:'cs',go:'go',rs:'rs',php:'php',rb:'rb',sh:'sh',bash:'sh',sql:'sql',yml:'yml',yaml:'yaml',react:'jsx'};
+const EXT_MIME = {svg:'image/svg+xml',html:'text/html',htm:'text/html',json:'application/json',srt:'text/plain',vtt:'text/vtt',md:'text/markdown',txt:'text/plain',csv:'text/csv',xml:'application/xml',css:'text/css',js:'text/javascript',ts:'text/typescript',jsx:'text/javascript',tsx:'text/typescript',py:'text/x-python',pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',mp3:'audio/mpeg',mp4:'video/mp4',zip:'application/zip',bmp:'image/bmp',avif:'image/avif',ico:'image/x-icon',mov:'video/quicktime',m4v:'video/x-m4v',ogv:'video/ogg',m4a:'audio/mp4',flac:'audio/flac',aac:'audio/aac',opus:'audio/opus',wav:'audio/wav',ogg:'audio/ogg',webm:'video/webm'};
+function artifactName(a) {
+  let name = String((a && (a.name || a.filename || a.file_name || a.title)) || 'file').trim() || 'file';
+  if (!/\.[a-z0-9]{1,8}$/i.test(name)) {
+    const type = String((a && (a.type || a.mime || a.mime_type || a.content_type)) || '').toLowerCase();
+    const lang = String((a && (a.language || a.lang || a.format)) || '').toLowerCase();
+    let ext = LANG_EXT[lang] || '';
+    if (!ext && type.indexOf('svg') !== -1) ext = 'svg';
+    else if (!ext && type.indexOf('html') !== -1) ext = 'html';
+    else if (!ext && type.indexOf('json') !== -1) ext = 'json';
+    else if (!ext && type.indexOf('markdown') !== -1) ext = 'md';
+    else if (!ext && type.indexOf('react') !== -1) ext = 'jsx';
+    else if (!ext && type.indexOf('code') !== -1) ext = 'txt';
+    else if (!ext && /^image\/(png|jpeg|gif|webp)/.test(type)) ext = type.split('/')[1].replace('jpeg','jpg');
+    else if (!ext && type.indexOf('pdf') !== -1) ext = 'pdf';
+    if (ext) name = name.replace(/[^\w.-]+/g,'_').replace(/^_+|_+$/g,'') + '.' + ext;
+  }
+  return name;
+}
+function artifactDataUrl(a) {
+  const name = artifactName(a);
+  const ext = fileExt(name);
+  let mime = String(a.type || a.mime || a.mime_type || a.content_type || '').toLowerCase();
+  if (!mime || mime.indexOf('vnd.ant') !== -1 || mime === 'artifact' || mime === 'file') mime = EXT_MIME[ext] || 'text/plain';
+  const content = a.content == null ? '' : (typeof a.content === 'string' ? a.content : JSON.stringify(a.content, null, 2));
+  if (/^data:/i.test(content)) return content;
+  const binaryMime = /^(image\/(png|jpeg|gif|webp)|application\/pdf|application\/zip|audio\/|video\/)/.test(mime);
+  if ((a.encoding === 'base64' || binaryMime) && /^[A-Za-z0-9+/=\s]+$/.test(content) && content.replace(/\s/g,'').length > 40) {
+    return 'data:' + mime + ';base64,' + content.replace(/\s/g,'');
+  }
+  return 'data:' + mime + ';charset=utf-8,' + encodeURIComponent(content);
+}
+function artifactHtml(a) {
+  if (!a) return '';
+  const name = artifactName(a);
+  const ext = fileExt(name);
+  const type = String(a.type || a.mime || a.mime_type || a.content_type || '').toLowerCase();
+  const content = a.content == null ? '' : (typeof a.content === 'string' ? a.content : JSON.stringify(a.content, null, 2));
+  const url = a.url || a.download_url || a.file_url || a.href || a.src || '';
+  let preview = '';
+  if (content && (ext === 'svg' || type.indexOf('svg') !== -1 || /^\s*<svg[\s>]/i.test(content))) {
+    preview = '<img class="chat-media" src="' + esc(artifactDataUrl(Object.assign({}, a, { name: name, type: 'image/svg+xml' }))) + '" alt="' + esc(name) + '">';
+  } else if (content && (ext === 'html' || ext === 'htm' || type.indexOf('html') !== -1)) {
+    preview = '<iframe sandbox="" srcdoc="' + esc(content) + '" title="' + esc(name) + '"></iframe>';
+  } else if (url && ext === 'pdf') {
+    preview = '<iframe sandbox="" src="' + esc(url) + '" title="' + esc(name) + '"></iframe>';
+  } else if (url && mediaKind(url)) {
+    preview = mediaTag(mediaKind(url), url, name);
+    return '<div class="artifact">' + preview + '</div>';
+  } else if (ext === 'pdf' && (content || url)) {
+    preview = '<iframe sandbox="" src="' + esc(content ? artifactDataUrl(Object.assign({}, a, { name: name, type: 'application/pdf' })) : url) + '" title="' + esc(name) + '"></iframe>';
+  } else if (content && /^(png|jpg|jpeg|gif|webp|bmp|avif|ico|mp3|wav|ogg|m4a|flac|aac|opus|mp4|webm|mov|m4v|ogv)$/.test(ext)) {
+    const kind = /^(png|jpg|jpeg|gif|webp|bmp|avif|ico)$/.test(ext) ? 'image' : /^(mp4|webm|mov|m4v|ogv)$/.test(ext) ? 'video' : 'audio';
+    return '<div class="artifact">' + mediaTag(kind, artifactDataUrl(Object.assign({}, a, { name: name })), name) + '</div>';
+  }
+  let card = '';
+  if (content) card = fileCard(artifactDataUrl(Object.assign({}, a, { name: name })), name);
+  else if (url) card = fileCard(url, name);
+  else card = fileCard('#', name).replace('⬇ Download', 'file content paoa jay ni');
+  let codePreview = '';
+  if (content && !preview && content.length <= 200000 && !/^(zip|rar|7z|tar|gz|exe|dmg|iso|apk|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|epub|psd|ai|bin|dll|so)$/.test(ext) && content.indexOf('\u0000') === -1) {
+    const shown = content.length > 6000 ? content.slice(0, 6000) + '\n…' : content;
+    codePreview = '<details><summary>Preview</summary><pre>' + esc(shown) + '</pre></details>';
+  }
+  return '<div class="artifact">' + preview + card + codePreview + '</div>';
+}
+function artifactsHtml(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return list.map(artifactHtml).join('');
+}
+function renderRich(text) {
+  const src = String(text == null ? '' : text);
+  const re = /```([^\n`]*)\n([\s\S]*?)(?:```|$)|(<svg[\s\S]*?<\/svg>)/gi;
+  let out = '', last = 0, m;
+  while ((m = re.exec(src)) !== null) {
+    const before = src.slice(last, m.index);
+    out += renderRichInline(before);
+    if (m[3]) {
+      const hint = before.match(/`([^`\s]+\.svg)`/i);
+      out += artifactHtml({ name: hint ? hint[1] : 'image.svg', type: 'image/svg+xml', content: m[3] });
+    } else {
+      const info = String(m[1] || '').trim();
+      const code = String(m[2] || '').replace(/\n$/, '');
+      const fileHint = info.match(/[^\s]+\.[a-z0-9]{1,8}/i) || before.match(/`([^`\s]+\.[a-z0-9]{1,8})`/i);
+      const lang = (info.split(/\s+/)[0] || '').toLowerCase();
+      const isSvg = /^\s*<svg[\s>]/i.test(code);
+      if (isSvg || fileHint || LANG_EXT[lang]) {
+        const name = fileHint ? fileHint[fileHint.length - 1].split('/').pop() : ('file.' + (isSvg ? 'svg' : LANG_EXT[lang]));
+        out += artifactHtml({ name: name, language: isSvg ? 'svg' : lang, content: code });
+      } else {
+        out += '<pre class="code-block">' + esc(code) + '</pre>';
+      }
+    }
+    last = m.index + m[0].length;
+    if (m[0].length === 0) re.lastIndex++;
+  }
+  out += renderRichInline(src.slice(last));
+  return out;
+}
+
 function attachedMediaHtml(media) {
   if (!media) return '';
   if (!media.dataUrl) return fileCard('#', media.name || 'file').replace('⬇ Download','preview save hoy ni, file boro');
-  const type = media.type || '';
-  const kind = type.indexOf('image/') === 0 ? 'image' : type.indexOf('video/') === 0 ? 'video' : type.indexOf('audio/') === 0 ? 'audio' : null;
-  if (!kind) return fileCard(media.dataUrl, media.name || 'file');
-  return mediaTag(kind, media.dataUrl, media.name || '');
+  const ext = fileExt(media.name || '');
+  const textLike = /^(txt|md|srt|vtt|json|csv|tsv|xml|html|htm|css|js|ts|jsx|tsx|py|java|c|cpp|h|cs|go|rs|php|rb|sh|sql|yml|yaml|ini|log|svg)$/.test(ext) ||
+    (media.type && (media.type.indexOf('text/') === 0 || media.type === 'application/json'));
+  if (textLike) {
+    try {
+      const comma = media.dataUrl.indexOf(',');
+      const payload = media.dataUrl.slice(comma + 1);
+      const decoded = /;base64/i.test(media.dataUrl.slice(0, comma))
+        ? new TextDecoder().decode(Uint8Array.from(atob(payload), c => c.charCodeAt(0)))
+        : decodeURIComponent(payload);
+      return artifactHtml({ name: media.name || 'file', type: media.type, content: decoded });
+    } catch (e) {}
+  }
+  return artifactHtml({ name: media.name || 'file', type: media.type, url: media.dataUrl });
 }
 
 const serviceContainer = document.getElementById('service-container');
@@ -344,7 +460,7 @@ function renderMessages() {
     const who = m.role === 'user' ? 'You' : (m.account || 'Claude');
     const div = document.createElement('div');
     div.className = 'msg ' + m.role;
-    div.innerHTML = '<div class="meta">' + esc(who) + '</div>' + renderRich(m.text) + attachedMediaHtml(m.media) +
+    div.innerHTML = '<div class="meta">' + esc(who) + '</div>' + renderRich(m.text) + artifactsHtml(m.artifacts) + attachedMediaHtml(m.media) +
       '<div class="msg-actions"><button class="copy-btn">Copy</button><button class="reply-btn">Reply</button></div>';
     div.querySelector('.copy-btn').onclick = (e) => copyText(m.text, e.target);
     div.querySelector('.reply-btn').onclick = () => setReply(who, m.text);
@@ -455,6 +571,97 @@ function injectedSend(prompt, savedConv) {
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v) &&
         v.toLowerCase() !== ROOT;
     }
+    // Generated files and artifacts. Claude sends these as tool_use
+    // blocks (name artifacts, streamed input_json_delta fragments), file
+    // or attachment objects, or content blocks, not as reply text. Every
+    // extension is kept, the renderer previews what it can and gives a
+    // downloadable file card for the rest.
+    const artifacts = [];
+    const artifactByKey = {};
+    function artStr(v) {
+      if (v == null) return '';
+      if (typeof v === 'string') return v;
+      try { return JSON.stringify(v, null, 2); } catch (e) { return String(v); }
+    }
+    function addArtifact(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const content = artStr(raw.content != null ? raw.content :
+        raw.text_content != null ? raw.text_content :
+        raw.code != null ? raw.code :
+        raw.source != null && typeof raw.source === 'string' ? raw.source :
+        raw.body != null && typeof raw.body === 'string' ? raw.body :
+        raw.data != null && typeof raw.data === 'string' ? raw.data : '');
+      const url = raw.url || raw.download_url || raw.file_url || raw.href ||
+        (typeof raw.src === 'string' ? raw.src : '') || '';
+      if (!content && !url) return null;
+      const name = raw.name && /\.[a-z0-9]{1,10}$/i.test(raw.name) ? raw.name :
+        raw.filename || raw.file_name ||
+        (raw.title ? String(raw.title) : '') ||
+        (raw.name ? String(raw.name) : '') || 'file';
+      const type = raw.type && String(raw.type).indexOf('/') !== -1 ? raw.type :
+        raw.mime || raw.mime_type || raw.content_type || raw.artifact_type || '';
+      const key = raw.id || raw.uuid || raw.artifact_id || ('name:' + name);
+      const art = {
+        id: raw.id || raw.uuid || raw.artifact_id || undefined,
+        name: name, type: type || undefined,
+        language: raw.language || raw.lang || raw.format || undefined,
+        content: content || undefined, url: url || undefined,
+        encoding: raw.encoding || undefined
+      };
+      const old = artifactByKey[key];
+      if (old) {
+        // Same artifact updated, latest full content wins.
+        if (art.content) old.content = art.content;
+        if (art.url) old.url = art.url;
+        if (art.name && art.name !== 'file') old.name = art.name;
+        if (art.type) old.type = art.type;
+        if (art.language) old.language = art.language;
+        return old;
+      }
+      artifactByKey[key] = art;
+      artifacts.push(art);
+      return art;
+    }
+    function applyToolInput(toolName, input) {
+      if (!input || typeof input !== 'object') return;
+      const isArtifactTool = /artifact/i.test(toolName || '') ||
+        input.command === 'create' || input.command === 'update' || input.command === 'rewrite';
+      if (!isArtifactTool && input.content == null && !input.filename && !input.file_name) return;
+      if (input.command === 'update' && (input.old_str != null || input.new_str != null)) {
+        const key = input.id || input.uuid || ('name:' + (input.title || input.name || 'file'));
+        const old = artifactByKey[key];
+        if (old && old.content && input.old_str != null) {
+          old.content = old.content.split(String(input.old_str)).join(String(input.new_str || ''));
+          return;
+        }
+        if (input.new_str != null) {
+          addArtifact(Object.assign({}, input, { content: String(input.new_str) }));
+        }
+        return;
+      }
+      addArtifact(input);
+    }
+    function scanArtifacts(obj, depth, keyHint) {
+      if (!obj || typeof obj !== 'object' || depth > 7) return;
+      if (Array.isArray(obj)) { obj.forEach(o => scanArtifacts(o, depth + 1, keyHint)); return; }
+      const type = String(obj.type || '').toLowerCase();
+      const inFileList = /^(artifacts|files|attachments|generated_files|file_attachments)$/.test(keyHint || '');
+      const fileLike = inFileList ||
+        type.indexOf('artifact') !== -1 || type === 'file' || type === 'attachment' ||
+        type === 'document' || type.indexOf('vnd.ant') !== -1 ||
+        !!(obj.filename || obj.file_name) ||
+        !!((obj.mime || obj.mime_type || obj.content_type) &&
+           (obj.content != null || obj.url || obj.download_url || obj.file_url));
+      if (fileLike) addArtifact(obj);
+      if ((type === 'tool_use' || type === 'tool_call') && obj.input && typeof obj.input === 'object') {
+        applyToolInput(obj.name, obj.input);
+      }
+      Object.keys(obj).forEach(k => {
+        if (k === 'organization' || k === 'org') return;
+        const v = obj[k];
+        if (v && typeof v === 'object') scanArtifacts(v, depth + 1, k);
+      });
+    }
     async function req(url, opts) {
       const r = await fetch(url, Object.assign({ credentials: 'include', headers: { 'Content-Type': 'application/json' } }, opts || {}));
       if (!r.ok) {
@@ -481,6 +688,22 @@ function injectedSend(prompt, savedConv) {
         if (m && uuidLike(m.id)) return m.id;
       }
       return null;
+    }
+    // Recover artifacts/files from the newest assistant message, in case
+    // the stream carried them only as stored content blocks.
+    async function fetchMessageArtifacts(parentUuid) {
+      const j = await (await req('/api/organizations/' + org + '/chat_conversations/' + conv)).json();
+      const msgs = Array.isArray(j.chat_messages) ? j.chat_messages
+        : (Array.isArray(j.messages) ? j.messages : []);
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (!m) continue;
+        const role = m.sender || m.role;
+        if (role && role !== 'assistant') continue;
+        if (parentUuid && parentUuid !== ROOT && (m.uuid === parentUuid || m.id === parentUuid)) return;
+        scanArtifacts(m.content || m, 0, '');
+        return;
+      }
     }
     try {
       if (!org) {
@@ -521,6 +744,7 @@ function injectedSend(prompt, savedConv) {
           })
         });
         let lastAny = null, lastAssistant = null;
+        const toolBlocks = {}; // stream index/id -> { name, partial, input }
         function note(v, isAssistant) {
           if (!uuidLike(v)) return;
           lastAny = v;
@@ -570,6 +794,30 @@ function injectedSend(prompt, savedConv) {
             let j;
             try { j = JSON.parse(data); } catch (e) { continue; }
             scan(j, 0, false);
+            scanArtifacts(j, 0, '');
+            // Streamed tool_use input arrives as partial_json fragments.
+            const cb = j.content_block || (j.delta && j.delta.content_block) || null;
+            if (cb && (cb.type === 'tool_use' || cb.type === 'tool_call')) {
+              const k = j.index != null ? 'i' + j.index : (cb.id || 'tool');
+              toolBlocks[k] = { name: cb.name || '', partial: '', input: cb.input || null };
+              if (cb.input && Object.keys(cb.input).length) applyToolInput(cb.name, cb.input);
+            }
+            if (j.delta && j.delta.type === 'input_json_delta' && typeof j.delta.partial_json === 'string') {
+              const k2 = j.index != null ? 'i' + j.index : 'tool';
+              if (!toolBlocks[k2]) toolBlocks[k2] = { name: '', partial: '', input: null };
+              toolBlocks[k2].partial += j.delta.partial_json;
+            }
+            if (j.type === 'content_block_stop' || j.type === 'message_stop') {
+              Object.keys(toolBlocks).forEach(k => {
+                const tb = toolBlocks[k];
+                if (tb.partial && (j.type === 'message_stop' || k === 'i' + j.index)) {
+                  try { applyToolInput(tb.name, JSON.parse(tb.partial)); tb.partial = ''; } catch (e) {}
+                }
+              });
+            }
+            if (j.type === 'tool_use' || j.type === 'tool_call') {
+              if (j.input && typeof j.input === 'object') applyToolInput(j.name, j.input);
+            }
             let chunk = '';
             if (typeof j.completion === 'string') chunk = j.completion;
             else if (j.delta && typeof j.delta.text === 'string') chunk = j.delta.text;
@@ -578,6 +826,12 @@ function injectedSend(prompt, savedConv) {
             if (chunk) { full += chunk; console.log('__CLAUDE_CHUNK__' + JSON.stringify(chunk)); }
           }
         }
+        Object.keys(toolBlocks).forEach(k => {
+          const tb = toolBlocks[k];
+          if (tb.partial) {
+            try { applyToolInput(tb.name, JSON.parse(tb.partial)); } catch (e) {}
+          }
+        });
         return { text: full, lastAny: lastAny, lastAssistant: lastAssistant };
       }
 
@@ -603,7 +857,8 @@ function injectedSend(prompt, savedConv) {
       let last = null;
       try { last = await fetchLeaf(); } catch (e) {}
       if (!last) last = out.lastAssistant || out.lastAny || (parent !== ROOT ? parent : null);
-      return { org: org, conv: conv, text: out.text, last: last };
+      try { await fetchMessageArtifacts(parent); } catch (e) {}
+      return { org: org, conv: conv, text: out.text, last: last, artifacts: artifacts };
     } catch (e) {
       // Carry org/conv out with the error so the caller can still save a
       // newly created conversation instead of orphaning the session.
@@ -756,8 +1011,14 @@ async function sendMessage() {
       convs[acc.id] = { org: result.org, conv: result.conv, last: result.last || undefined };
       saveConvs();
     }
-    if (!result || !result.text) throw new Error('Claude theke kono answer ashe ni. Limit sesh ba login problem hote pare, Web mode e check koro.');
-    history.push({ role: 'assistant', text: result.text, account: accLabel, ts: Date.now() });
+    const resultArtifacts = result && Array.isArray(result.artifacts) ? result.artifacts : [];
+    if (!result || (!result.text && !resultArtifacts.length)) throw new Error('Claude theke kono answer ashe ni. Limit sesh ba login problem hote pare, Web mode e check koro.');
+    const storedArtifacts = resultArtifacts.map(a => {
+      const c = Object.assign({}, a);
+      if (c.content && c.content.length > 4000000) delete c.content;
+      return c;
+    });
+    history.push({ role: 'assistant', text: result.text || '', account: accLabel, ts: Date.now(), artifacts: storedArtifacts.length ? storedArtifacts : undefined });
     saveHistory(); renderMessages();
     statusEl.textContent = '';
   } catch (err) {
