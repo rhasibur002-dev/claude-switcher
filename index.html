@@ -110,6 +110,10 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
 #lightbox-close { position: fixed; top: 16px; right: 16px; z-index: 1001; width: 42px; height: 42px; border-radius: 50%; border: 1px solid rgba(255,255,255,.35); background: rgba(20,20,20,.88); color: #fff; font-size: 22px; line-height: 1; cursor: pointer; }
 #lightbox-close:hover { background: rgba(220,60,60,.9); }
 #lightbox-caption { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: 90vw; color: #d4d4d4; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 4px #000; }
+.handoff-btns { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.handoff-btns button { padding:8px 16px; background:#e5e5e5; color:#0a0a0a; border:none; border-radius:20px; cursor:pointer; font-size:14px; font-weight:bold; }
+.handoff-btns button:hover { background:#fff; }
+.handoff-btns button.handoff-cancel { background:transparent; color:#a3a3a3; border:1px solid #404040; font-weight:normal; }
 #chat-status { padding: 0 18px 10px; font-size: 13px; color: #737373; background: #141414; }
 </style>
 </head>
@@ -190,7 +194,7 @@ function isAutoName(name) { return !name || /^Claude\s+\d+$/i.test(String(name).
 function displayName(acc) {
   if (!acc) return '';
   if (!isAutoName(acc.name)) return acc.name;
-  return 'Claude ' + (accounts.indexOf(acc) + 1);
+  const i = accounts.indexOf(acc); return i >= 0 ? 'Claude ' + (i + 1) : (acc.name || 'Claude');
 }
 let history = []; try { history = JSON.parse(localStorage.getItem('claude_chat_history') || '[]'); } catch (e) { history = []; }
 if (!Array.isArray(history)) history = [];
@@ -498,6 +502,19 @@ function renderMessages() {
       '<div class="msg-actions"><button class="copy-btn">Copy</button><button class="reply-btn">Reply</button></div>';
     div.querySelector('.copy-btn').onclick = (e) => copyText(m.text, e.target);
     div.querySelector('.reply-btn').onclick = () => setReply(who, m.text);
+    if (m.handoffPending) {
+      const row = document.createElement('div'); row.className = 'handoff-btns';
+      accounts.filter(a => a.id !== m.handoffFrom).forEach(a => {
+        const b = document.createElement('button'); b.textContent = displayName(a);
+        b.onclick = () => performHandoff(m, a.id);
+        row.appendChild(b);
+      });
+      const cancel = document.createElement('button'); cancel.className = 'handoff-cancel';
+      cancel.textContent = 'Na, ekhanei thakbo';
+      cancel.onclick = () => { m.handoffPending = false; m.text += '\n\n(Handoff cancel kora hoyeche.)'; saveHistory(); renderMessages(); };
+      row.appendChild(cancel);
+      div.appendChild(row);
+    }
     messagesEl.appendChild(div);
   } catch (e) {} });
   messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -1123,17 +1140,83 @@ fileInput.onchange = async () => {
   }
 };
 
-async function sendMessage() {
-  const typed = inputEl.value.trim();
-  const attachedMedia = attached && attached.media ? attached.media : null;
+
+// ---- Manual handoff on limit ----
+// Never auto-selects or auto-sends. Only a user click on an account
+// button in the in-chat prompt switches account and sends the handoff.
+function isLimitText(s) {
+  return /rate[ -]?limit|usage limit|limit (reached|exceeded|sesh|ended)|message limit|too many requests|HTTP 429|\b429\b|out of (messages|usage)|try again (later|at)|resets? (at|in)/i.test(String(s || ''));
+}
+function collectProjectFiles() {
+  const files = [];
+  history.forEach(m => {
+    (m.artifacts || []).forEach(a => { if (a && a.name) files.push(a); });
+    if (m.media && m.media.name) files.push({ name: m.media.name, type: m.media.type });
+  });
+  if (typeof attached !== 'undefined' && attached && attached.name) {
+    files.push({ name: attached.name, content: attached.text != null ? attached.text : undefined });
+  }
+  const seen = {}; const out = [];
+  files.forEach(f => { if (!seen[f.name]) { seen[f.name] = 1; out.push(f); } });
+  return out;
+}
+function buildHandoffText(fromAcc) {
+  const recent = history.filter(m => !m.handoffPending).slice(-30)
+    .map(m => (m.role === 'user' ? 'User: ' : 'Assistant (' + (m.account || 'Claude') + '): ') + m.text).join('\n\n');
+  const files = collectProjectFiles();
+  let fileSection = 'Project files: (kono file nai)';
+  if (files.length) {
+    fileSection = 'Project files list:\n' + files.map(f => '- ' + f.name).join('\n');
+    files.forEach(f => {
+      if (typeof f.content === 'string' && f.content) {
+        fileSection += '\n\n--- File: ' + f.name + ' ---\n' + f.content.slice(0, 20000);
+      }
+    });
+    fileSection += '\n\n(Binary/media file gulo text diye attach kora jay ni, shudhu naam list e ache. Dorkar hole user ke abar dite bolo.)';
+  }
+  return 'Handoff: ager account (' + displayName(fromAcc) + ') er limit sesh hoye geche, tai user nije ei account ta beche niye kaj ta ekhane continue korte boleche.\n\n' +
+    'Ager conversation er history:\n\n' + recent + '\n\n---\n\n' + fileSection +
+    '\n\n---\n\nEkhon theke ei kaj tai continue koro. Sheshe user er shesh message tar uttor diye shuru koro.';
+}
+function showHandoffPrompt(fromAcc) {
+  const others = accounts.filter(a => a.id !== fromAcc.id);
+  if (!others.length) return;
+  if (history.some(m => m.handoffPending && m.handoffFrom === fromAcc.id)) { renderMessages(); return; }
+  history.push({
+    role: 'assistant', account: 'AI Switcher', ts: Date.now(),
+    text: displayName(fromAcc) + ' er limit sesh mone hocche. Kon account e kaj ta continue korba? Niche theke account beche nao, click korlei handoff file shoho oi account e pathano hobe. Na chaile cancel koro.',
+    handoffPending: true, handoffFrom: fromAcc.id
+  });
+  saveHistory(); renderMessages();
+}
+async function performHandoff(promptMsg, targetId) {
+  if (sending) return;
+  const target = accounts.find(a => a.id === targetId);
+  if (!target) return;
+  const fromAcc = accounts.find(a => a.id === promptMsg.handoffFrom) || activeAccount();
+  const handoffText = buildHandoffText(fromAcc);
+  promptMsg.handoffPending = false;
+  promptMsg.text += '\n\n(' + displayName(target) + ' beche newa hoyeche, handoff pathano hocche.)';
+  saveHistory();
+  setActive(target.id); ensureWebview(target); render(); setMode('chat');
+  hideError();
+  statusEl.textContent = displayName(target) + ' e handoff pathano hocche...';
+  await sendMessage({ text: handoffText, skipContext: true });
+}
+window.__handoffTest = { isLimitText, showHandoffPrompt, buildHandoffText, collectProjectFiles };
+
+async function sendMessage(programmatic) {
+  const isProg = programmatic && typeof programmatic.text === 'string';
+  const typed = isProg ? programmatic.text.trim() : inputEl.value.trim();
+  const attachedMedia = (!isProg && attached && attached.media) ? attached.media : null;
   let text = typed;
-  if (attached && attached.text != null) {
+  if (!isProg && attached && attached.text != null) {
     text = (typed ? typed + '\n\n' : '') + '--- File: ' + attached.name + ' ---\n' + attached.text;
   } else if (attachedMedia) {
     const note = '[Attached ' + (attachedMedia.type.split('/')[0] || 'media') + ' file: ' + attachedMedia.name + ', binary file ta text endpoint diye pathano jay ni]';
     text = typed ? typed + '\n\n' + note : note;
   }
-  if (replyTo && text) {
+  if (!isProg && replyTo && text) {
     const q = replyTo.text.length > 2000 ? replyTo.text.slice(0, 2000) + '…' : replyTo.text;
     text = '--- Reply to ' + replyTo.who + ': "' + q + '" ---\n\n' + text;
   }
@@ -1142,12 +1225,12 @@ async function sendMessage() {
   if (!acc) return;
   hideError();
   sending = true; sendBtn.disabled = true;
-  inputEl.value = ''; clearAttach(); clearReply();
+  if (!isProg) { inputEl.value = ''; clearAttach(); clearReply(); }
 
   const saved = convs[acc.id] || null;
   let prompt = text;
   // New conversation on this account but screen history exists, give recent context once.
-  if (!saved && history.length) {
+  if (!saved && history.length && !(isProg && programmatic.skipContext)) {
     const recent = history.slice(-20).map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + m.text).join('\n\n');
     prompt = 'Ager kotha (context):\n\n' + recent + '\n\n---\n\nUser: ' + text;
   }
@@ -1224,6 +1307,7 @@ async function sendMessage() {
     });
     history.push({ role: 'assistant', text: result.text || '', account: accLabel, ts: Date.now(), elapsed: Date.now() - sendStartedAt, artifacts: storedArtifacts.length ? storedArtifacts : undefined });
     saveHistory(); renderMessages();
+    if (isLimitText(result.text) && !storedArtifacts.length) showHandoffPrompt(acc);
     const dbg = result.debug || {};
     statusEl.textContent = 'tools: ' + (dbg.toolsSent ? 'sent' : 'not sent') +
       (dbg.toolsFallback ? ' (rejected, fallback)' : '') +
@@ -1246,6 +1330,7 @@ async function sendMessage() {
       ' Limit sesh hole nije account bodle abar pathao, auto switch hobe na.';
     showError(msg);
     statusEl.textContent = '';
+    if (isLimitText(rawMsg)) showHandoffPrompt(acc);
     // Keep the saved session on limit, login and network errors so the
     // next message continues it. Drop it only when the conversation
     // itself is gone or invalid.
