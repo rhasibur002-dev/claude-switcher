@@ -89,7 +89,7 @@ const errorEl = document.getElementById('chat-error');
 const statusEl = document.getElementById('chat-status');
 const whoEl = document.getElementById('chat-who');
 
-let accounts = JSON.parse(localStorage.getItem('claude_accounts')) || [
+let accounts = JSON.parse(localStorage.getItem('claude_accounts')); if (!Array.isArray(accounts) || !accounts.length) accounts = [
   { id: 'acc_1', name: 'Claude 1' },
   { id: 'acc_2', name: 'Claude 2' },
   { id: 'acc_3', name: 'Claude 3' }
