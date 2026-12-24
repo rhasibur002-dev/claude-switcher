@@ -32,7 +32,7 @@ webview.active { display: flex; }
 #top-header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid #2d2d2d; background: #171717; flex: none; }
 #top-header .who { font-weight: bold; color: #d97757; }
 #account-label { text-align: center; white-space: nowrap; font-size: 15px; }
-#service-row { display: flex; gap: 6px; justify-content: flex-end; }
+#service-row { display: flex; gap: 6px; justify-content: flex-start; }
 .service-btn { padding: 7px 14px; background: #262626; color: #ccc; border: 1px solid #333; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .service-btn:hover { background: #333; }
 .service-btn.active { background: #d97757; color: #fff; border-color: #d97757; font-weight: bold; }
@@ -75,14 +75,14 @@ webview.active { display: flex; }
 </div>
 <div id="main">
   <div id="top-header">
-    <span></span>
-    <div id="account-label"><span>Account:</span> <span class="who" id="chat-who"></span></div>
     <div id="service-row">
       <button class="service-btn" id="service-claude">Claude</button>
       <button class="service-btn" id="service-chatgpt">ChatGPT</button>
       <button class="service-btn" id="service-gemini">Gemini</button>
       <button class="service-btn" id="service-muse">Muse</button>
     </div>
+    <div id="account-label"><span>Account:</span> <span class="who" id="chat-who"></span></div>
+    <span></span>
   </div>
   <div id="chat-pane">
     <div id="messages"></div>
