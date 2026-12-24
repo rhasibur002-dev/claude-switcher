@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Claude Switcher</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', sans-serif; }
+body { display: flex; height: 100vh; background: #1e1e1e; color: #fff; overflow: hidden; }
+#sidebar { width: 210px; transition: margin-left .25s; } #sidebar.hidden { margin-left: -210px; } #menubar { width: 44px; background: #111; border-right: 1px solid #2d2d2d; display: flex; flex-direction: column; align-items: center; padding-top: 12px; } #menu-btn { width: 34px; height: 34px; background: #262626; color: #fff; border: 1px solid #333; border-radius: 8px; cursor: pointer; font-size: 18px; } #sidebar { width: 210px; background: #171717; border-right: 1px solid #2d2d2d; display: flex; flex-direction: column; padding: 15px 10px; }
+.title { font-size: 16px; font-weight: bold; color: #d97757; margin-bottom: 15px; text-align: center; }
+#account-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.acc-btn { display: flex; justify-content: space-between; align-items: center; background: #262626; border: 1px solid #333; color: #e0e0e0; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+.acc-btn:hover { background: #333; }
+.acc-btn.active { background: #d97757; color: #fff; border-color: #d97757; font-weight: bold; }
+.del-btn { font-size: 12px; color: #ff6b6b; padding: 2px 6px; border-radius: 4px; }
+#add-btn { margin-top: 10px; padding: 10px; background: #2e2e2e; color: #fff; border: 1px dashed #555; border-radius: 8px; cursor: pointer; font-size: 14px; }
+#views-container { flex: 1; position: relative; background: #fff; }
+webview { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: none; }
+webview.active { display: flex; }
+</style>
+</head>
+<body>
+<div id="menubar"><button id="menu-btn" title="Accounts">☰</button></div>
+<div id="sidebar">
+  <div class="title">Claude Accounts</div>
+  <div id="account-list"></div>
+  <button id="add-btn">+ Add Account</button>
+</div>
+<div id="views-container"></div>
+<script>
+const accountListEl = document.getElementById('account-list');
+const viewsContainer = document.getElementById('views-container');
+const addBtn = document.getElementById('add-btn');
+let accounts = JSON.parse(localStorage.getItem('claude_accounts')) || [
+  { id: 'acc_1', name: 'Claude 1' },
+  { id: 'acc_2', name: 'Claude 2' },
+  { id: 'acc_3', name: 'Claude 3' }
+];
+let activeId = accounts[0] && accounts[0].id;
+function saveAccounts() { localStorage.setItem('claude_accounts', JSON.stringify(accounts)); }
+function render() {
+  accountListEl.innerHTML = '';
+  accounts.forEach(acc => {
+    const btn = document.createElement('div');
+    btn.className = 'acc-btn' + (acc.id === activeId ? ' active' : '');
+    btn.innerHTML = '<span>' + acc.name + '</span>' + (accounts.length > 1 ? '<span class="del-btn">✕</span>' : '');
+    btn.onclick = (e) => {
+      if (e.target.classList.contains('del-btn')) removeAccount(acc.id);
+      else { activeId = acc.id; render(); }
+    };
+    btn.ondblclick = () => {
+      const name = prompt('Account name', acc.name);
+      if (name) { acc.name = name; saveAccounts(); render(); }
+    };
+    accountListEl.appendChild(btn);
+    let webview = document.getElementById('view_' + acc.id);
+    if (!webview) {
+      webview = document.createElement('webview');
+      webview.id = 'view_' + acc.id;
+      webview.src = 'https://claude.ai';
+      webview.setAttribute('partition', 'persist:' + acc.id);
+      webview.setAttribute('allowpopups', '');
+      viewsContainer.appendChild(webview);
+    }
+    webview.className = acc.id === activeId ? 'active' : '';
+  });
+}
+function removeAccount(id) {
+  accounts = accounts.filter(a => a.id !== id);
+  const view = document.getElementById('view_' + id);
+  if (view) view.remove();
+  if (activeId === id) activeId = accounts[0] && accounts[0].id;
+  saveAccounts(); render();
+}
+addBtn.onclick = () => {
+  const newAcc = { id: 'acc_' + Date.now(), name: 'Claude ' + (accounts.length + 1) };
+  accounts.push(newAcc); activeId = newAcc.id; saveAccounts(); render();
+};
+document.getElementById('menu-btn').onclick = () => document.getElementById('sidebar').classList.toggle('hidden');
+render();
+</script>
+</body>
+</html>
