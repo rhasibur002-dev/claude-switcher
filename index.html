@@ -60,7 +60,7 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
 .msg .media-link { font-size: 12px; opacity: .75; }
 .artifact{margin:8px 0}.artifact iframe{width:100%;height:340px;border:1px solid rgba(128,128,128,.35);border-radius:10px;background:#fff}.artifact pre,.code-block{white-space:pre-wrap;word-break:break-word;background:rgba(128,128,128,.12);border:1px solid rgba(128,128,128,.3);border-radius:10px;padding:10px;margin:8px 0;font-family:Consolas,monospace;font-size:13px;max-height:360px;overflow:auto}.artifact details{margin:4px 0}.artifact summary{cursor:pointer;font-size:13px;opacity:.8}
 .msg .media-download { display: inline-block; margin: 2px 0 8px; padding: 4px 12px; background: rgba(128,128,128,.18); border: 1px solid rgba(128,128,128,.35); border-radius: 20px; font-size: 12px; text-decoration: none; cursor: pointer; }
-#attach-preview img, #attach-preview video { max-height: 90px; max-width: 180px; border-radius: 8px; display: block; }
+.attach-item img, .attach-item video { max-height: 90px; max-width: 180px; border-radius: 8px; display: block; }
 #attach-preview audio { width: 220px; display: block; }
 .msg-actions { display: flex; gap: 6px; margin-top: 8px; }
 .msg-actions button { padding: 3px 10px; background: rgba(128,128,128,.18); color: inherit; border: 1px solid rgba(128,128,128,.35); border-radius: 20px; cursor: pointer; font-size: 12px; }
@@ -77,6 +77,14 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
 #attach-btn { padding: 0 16px; background: #1a1a1a; color: #ededed; border: 1px solid #262626; border-radius: 12px; cursor: pointer; font-size: 18px; }
 #attach-chip { display: none; margin: 0 18px; padding: 8px 12px; background: #1a1a1a; border: 1px solid #262626; border-radius: 10px; font-size: 13px; align-items: center; gap: 10px; }
 #attach-chip button { background: none; border: none; color: #ff6b6b; cursor: pointer; font-size: 14px; }
+#attach-chip { flex-wrap: wrap; }
+#attach-list { display:flex; flex-wrap:wrap; gap:8px; flex:1; min-width:0; }
+.attach-item { display:flex; align-items:center; gap:8px; background:#111; border:1px solid #2c2c2c; border-radius:10px; padding:6px 8px; max-width:280px; }
+.attach-item .ai-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:170px; }
+.attach-item .ai-note { color:#737373; font-size:11px; white-space:nowrap; }
+.attach-item img, .attach-item video { max-height:54px; max-width:90px; border-radius:6px; display:block; }
+.attach-item audio { width:150px; }
+#chat-pane.drag-over { outline:2px dashed #4ade80; outline-offset:-8px; }
 #dl-btn { position: relative; }
 #dl-btn.dl-active { border-color:#4ade80; color:#4ade80; animation: dlPulse 1s ease-in-out infinite; }
 #dl-badge { display:none; margin-left:6px; background:#4ade80; color:#052e12; font-weight:bold; font-size:11px; padding:1px 7px; border-radius:10px; }
@@ -102,7 +110,7 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
 .dl-actions button { padding: 4px 10px; background: #1f1f1f; color: #ededed; border: 1px solid #333; border-radius: 14px; cursor: pointer; font-size: 12px; }
 #dl-empty { font-size: 13px; color: #737373; }
 
-.msg img.chat-media, .msg video.chat-media, #attach-preview img, #attach-preview video { cursor: zoom-in; }
+.msg img.chat-media, .msg video.chat-media, .attach-item img, .attach-item video { cursor: zoom-in; }
 #lightbox { display: none; position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.96); align-items: center; justify-content: center; padding: 28px; }
 #lightbox.show { display: flex; }
 #lightbox-content { max-width: 96vw; max-height: 92vh; display: flex; align-items: center; justify-content: center; }
@@ -154,11 +162,11 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
     <div id="messages"></div>
     <div id="chat-error"></div>
     <div id="reply-chip"><span id="reply-text"></span><button id="reply-remove" title="Reply cancel">✕</button></div>
-    <div id="attach-chip"><span id="attach-preview"></span><span id="attach-name"></span><button id="attach-remove" title="Remove">✕</button></div>
+    <div id="attach-chip"><span id="attach-list"></span><button id="attach-remove" title="Sob file soraw">✕</button></div>
     <div id="slash-menu"></div>
     <div id="input-row">
-      <button id="attach-btn" title="File attach koro">📎</button>
-      <input type="file" id="file-input" accept="*/*" style="display:none">
+      <button id="attach-btn" title="File attach koro, ekadhik file eksathe newa jabe">📎</button>
+      <input type="file" id="file-input" accept="*/*" multiple style="display:none">
       <textarea id="chat-input" placeholder="Message likho..."></textarea>
       <button id="send-btn">Send</button>
     </div>
@@ -227,7 +235,7 @@ function saveHistory() {
   catch (e) {
     // Likely quota from media data URLs, keep text history, drop previews.
     try {
-      const stripped = history.slice(-500).map(m => { const c = Object.assign({}, m); if (c.media) c.media = { name: c.media.name, type: c.media.type }; if (Array.isArray(c.artifacts)) c.artifacts = c.artifacts.map(a => ({ name: a.name, type: a.type, url: a.url })); return c; });
+      const stripped = history.slice(-500).map(m => { const c = Object.assign({}, m); if (c.media) c.media = { name: c.media.name, type: c.media.type }; if (Array.isArray(c.mediaList)) c.mediaList = c.mediaList.map(x => ({ name: x.name, type: x.type })); if (Array.isArray(c.artifacts)) c.artifacts = c.artifacts.map(a => ({ name: a.name, type: a.type, url: a.url })); return c; });
       localStorage.setItem('claude_chat_history', JSON.stringify(stripped));
     } catch (e2) {}
   }
@@ -512,7 +520,7 @@ function renderMessages() {
     const who = m.role === 'user' ? 'You' : (m.account || 'Claude');
     const div = document.createElement('div');
     div.className = 'msg ' + m.role;
-    div.innerHTML = '<div class="meta">' + esc(who) + (m.elapsed ? ' · ⏱ ' + fmtElapsed(m.elapsed) : '') + '</div>' + renderRich(m.text) + artifactsHtml(m.artifacts) + attachedMediaHtml(m.media) +
+    div.innerHTML = '<div class="meta">' + esc(who) + (m.elapsed ? ' · ⏱ ' + fmtElapsed(m.elapsed) : '') + '</div>' + renderRich(m.text) + artifactsHtml(m.artifacts) + (Array.isArray(m.mediaList) && m.mediaList.length ? m.mediaList.map(attachedMediaHtml).join('') : attachedMediaHtml(m.media)) +
       '<div class="msg-actions"><button class="copy-btn">Copy</button><button class="reply-btn">Reply</button></div>';
     div.querySelector('.copy-btn').onclick = (e) => copyText(m.text, e.target);
     div.querySelector('.reply-btn').onclick = () => setReply(who, m.text);
@@ -1096,18 +1104,40 @@ function injectedSend(prompt, savedConv) {
   })()`;
 }
 
-let attached = null; // { name, text } or { name, media: { name, type, dataUrl } }
+let attachedFiles = []; // [{ name, text } or { name, media: { name, type, dataUrl }, note }]
 const fileInput = document.getElementById('file-input');
 const chipEl = document.getElementById('attach-chip');
+function renderAttachList() {
+  const listEl = document.getElementById('attach-list');
+  if (!attachedFiles.length) { chipEl.style.display = 'none'; listEl.innerHTML = ''; return; }
+  listEl.innerHTML = attachedFiles.map((f, i) =>
+    '<span class="attach-item">' +
+    (f.media ? attachedMediaHtml(f.media) : '<span>📄</span>') +
+    '<span class="ai-name" title="' + esc(f.name) + '">📎 ' + esc(f.name) + '</span>' +
+    (f.note ? '<span class="ai-note">' + esc(f.note) + '</span>' : '') +
+    '<button data-remove="' + i + '" title="Ei file ta soraw">✕</button></span>'
+  ).join('');
+  listEl.querySelectorAll('[data-remove]').forEach(b => b.onclick = () => {
+    attachedFiles.splice(parseInt(b.getAttribute('data-remove'), 10), 1);
+    renderAttachList();
+  });
+  chipEl.style.display = 'flex';
+}
 function clearAttach() {
-  attached = null; chipEl.style.display = 'none'; fileInput.value = '';
-  document.getElementById('attach-preview').innerHTML = '';
+  attachedFiles = []; fileInput.value = '';
+  renderAttachList();
 }
 document.getElementById('attach-remove').onclick = clearAttach;
 document.getElementById('attach-btn').onclick = () => fileInput.click();
-fileInput.onchange = async () => {
-  const file = fileInput.files && fileInput.files[0];
-  if (!file) return;
+async function readDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+}
+async function processFile(file) {
   const textExt = /\.(txt|md|srt|vtt|json|csv|tsv|js|ts|jsx|tsx|html|htm|css|py|java|c|cpp|h|cs|go|rs|php|rb|sh|xml|log|ini|yml|yaml|sql|rtf)$/i;
   const isText = (file.type && file.type.indexOf('text/') === 0) || file.type === 'application/json' || textExt.test(file.name);
   const isMedia = file.type && /^(image|video|audio)\//.test(file.type);
@@ -1115,45 +1145,50 @@ fileInput.onchange = async () => {
     // Preview only, the Claude text endpoint cannot receive binary files.
     const media = { name: file.name, type: file.type, dataUrl: null };
     if (file.size <= 2 * 1024 * 1024) {
-      try {
-        media.dataUrl = await new Promise((resolve, reject) => {
-          const r = new FileReader();
-          r.onload = () => resolve(r.result);
-          r.onerror = reject;
-          r.readAsDataURL(file);
-        });
-      } catch (e) { media.dataUrl = null; }
+      try { media.dataUrl = await readDataUrl(file); } catch (e) { media.dataUrl = null; }
     }
-    attached = { name: file.name, media: media };
-    document.getElementById('attach-preview').innerHTML = attachedMediaHtml(media);
-    document.getElementById('attach-name').textContent = '📎 ' + file.name +
-      (media.dataUrl ? ' (preview chat e thakbe, Claude binary file ta pabe na)' : ' (2 MB er boro, shudhu naam thakbe, Claude binary file ta pabe na)');
-    chipEl.style.display = 'flex';
-    hideError();
-    return;
+    return { name: file.name, media: media,
+      note: media.dataUrl ? 'preview thakbe, binary jabe na' : '2 MB er boro, shudhu naam thakbe' };
   }
   if (file.size > 500 * 1024) {
     const media = { name: file.name, type: file.type, dataUrl: null };
-    if (file.size <= 2 * 1024 * 1024) { try { media.dataUrl = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = reject; r.readAsDataURL(file); }); } catch (e) {} }
-    attached = { name: file.name, media: media };
-    document.getElementById('attach-preview').innerHTML = attachedMediaHtml(media);
-    document.getElementById('attach-name').textContent = '📎 ' + file.name + ' (boro text file, content pathano hobe na, preview/download chat e thakbe)';
-    chipEl.style.display = 'flex'; hideError(); return;
+    if (file.size <= 2 * 1024 * 1024) { try { media.dataUrl = await readDataUrl(file); } catch (e) {} }
+    return { name: file.name, media: media, note: 'boro text file, content jabe na' };
   }
-  try {
-    const content = await file.text();
-    if (content.indexOf('\u0000') !== -1) throw new Error('binary');
-    attached = { name: file.name, text: content };
-    document.getElementById('attach-preview').innerHTML = '';
-    document.getElementById('attach-name').textContent = '📎 ' + file.name;
-    chipEl.style.display = 'flex';
-    hideError();
-  } catch (e) {
-    clearAttach();
-    showError('File ta pora jay ni (' + file.name + '). Text file kina check koro.');
+  const content = await file.text();
+  if (content.indexOf('\u0000') !== -1) throw new Error('binary');
+  return { name: file.name, text: content };
+}
+async function addFiles(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  const failed = [];
+  for (const file of files) {
+    try { attachedFiles.push(await processFile(file)); }
+    catch (e) { failed.push(file.name); }
+    renderAttachList();
   }
-};
-
+  if (failed.length) showError('File pora jay ni, ' + failed.join(', ') + '. Text file kina check koro.');
+  else hideError();
+  renderAttachList();
+}
+fileInput.onchange = async () => { await addFiles(fileInput.files); fileInput.value = ''; };
+// Drag and drop multiple files onto the chat pane.
+['dragenter', 'dragover'].forEach(ev => chatPane.addEventListener(ev, e => {
+  if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+    e.preventDefault(); chatPane.classList.add('drag-over');
+  }
+}));
+['dragleave', 'drop'].forEach(ev => chatPane.addEventListener(ev, e => {
+  e.preventDefault(); chatPane.classList.remove('drag-over');
+}));
+chatPane.addEventListener('drop', e => { if (e.dataTransfer) addFiles(e.dataTransfer.files); });
+// Paste multiple files (screenshots, copied files) into the chat input.
+inputEl.addEventListener('paste', e => {
+  const files = e.clipboardData && e.clipboardData.files;
+  if (files && files.length) { e.preventDefault(); addFiles(files); }
+});
+window.__attachTest = { addFiles, getAttached: () => attachedFiles, clearAttach };
 
 // ---- Manual handoff on limit ----
 // Never auto-selects or auto-sends. Only a user click on an account
@@ -1166,9 +1201,10 @@ function collectProjectFiles() {
   history.forEach(m => {
     (m.artifacts || []).forEach(a => { if (a && a.name) files.push(a); });
     if (m.media && m.media.name) files.push({ name: m.media.name, type: m.media.type });
+    (m.mediaList || []).forEach(x => { if (x && x.name) files.push({ name: x.name, type: x.type }); });
   });
-  if (typeof attached !== 'undefined' && attached && attached.name) {
-    files.push({ name: attached.name, content: attached.text != null ? attached.text : undefined });
+  if (typeof attachedFiles !== 'undefined') {
+    attachedFiles.forEach(f => files.push({ name: f.name, content: f.text != null ? f.text : undefined }));
   }
   const seen = {}; const out = [];
   files.forEach(f => { if (!seen[f.name]) { seen[f.name] = 1; out.push(f); } });
@@ -1362,14 +1398,17 @@ inputEl.addEventListener('blur',()=>setTimeout(closeSlashMenu,180));
 async function sendMessage(programmatic) {
   const isProg = programmatic && typeof programmatic.text === 'string';
   const typed = isProg ? programmatic.text.trim() : inputEl.value.trim();
-  const attachedMedia = (!isProg && attached && attached.media) ? attached.media : null;
+  const attachedList = isProg ? [] : attachedFiles.slice();
+  const attachedMediaList = attachedList.filter(f => f.media).map(f => f.media);
   let text = typed;
-  if (!isProg && attached && attached.text != null) {
-    text = (typed ? typed + '\n\n' : '') + '--- File: ' + attached.name + ' ---\n' + attached.text;
-  } else if (attachedMedia) {
-    const note = '[Attached ' + (attachedMedia.type.split('/')[0] || 'media') + ' file: ' + attachedMedia.name + ', binary file ta text endpoint diye pathano jay ni]';
-    text = typed ? typed + '\n\n' + note : note;
-  }
+  attachedList.forEach(f => {
+    if (f.text != null) {
+      text = (text ? text + '\n\n' : '') + '--- File: ' + f.name + ' ---\n' + f.text;
+    } else if (f.media) {
+      const note = '[Attached ' + ((f.media.type || '').split('/')[0] || 'media') + ' file: ' + f.media.name + ', binary file ta text endpoint diye pathano jay ni]';
+      text = text ? text + '\n\n' + note : note;
+    }
+  });
   if (!isProg && replyTo && text) {
     const q = replyTo.text.length > 2000 ? replyTo.text.slice(0, 2000) + '…' : replyTo.text;
     text = '--- Reply to ' + replyTo.who + ': "' + q + '" ---\n\n' + text;
@@ -1390,7 +1429,7 @@ async function sendMessage(programmatic) {
   }
 
   const accLabel = displayName(acc);
-  history.push({ role: 'user', text: text, account: accLabel, ts: Date.now(), media: attachedMedia || undefined });
+  history.push({ role: 'user', text: text, account: accLabel, ts: Date.now(), media: attachedMediaList[0] || undefined, mediaList: attachedMediaList.length ? attachedMediaList : undefined });
   saveHistory(); renderMessages();
 
   const live = document.createElement('div');
@@ -1684,7 +1723,7 @@ function openLightbox(sourceEl) {
   lightboxCloseEl.focus();
 }
 document.addEventListener('click', (e) => {
-  const media = e.target.closest && e.target.closest('img.chat-media, video.chat-media, #attach-preview img, #attach-preview video');
+  const media = e.target.closest && e.target.closest('img.chat-media, video.chat-media, .attach-item img, .attach-item video');
   if (!media || lightboxEl.contains(media)) return;
   if (media.tagName === 'VIDEO') {
     // Keep the bottom strip for the native controls, clicking the picture opens preview.
