@@ -101,6 +101,15 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
 .dl-actions { display: flex; gap: 6px; }
 .dl-actions button { padding: 4px 10px; background: #1f1f1f; color: #ededed; border: 1px solid #333; border-radius: 14px; cursor: pointer; font-size: 12px; }
 #dl-empty { font-size: 13px; color: #737373; }
+
+.msg img.chat-media, .msg video.chat-media, #attach-preview img, #attach-preview video { cursor: zoom-in; }
+#lightbox { display: none; position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.96); align-items: center; justify-content: center; padding: 28px; }
+#lightbox.show { display: flex; }
+#lightbox-content { max-width: 96vw; max-height: 92vh; display: flex; align-items: center; justify-content: center; }
+#lightbox-content img, #lightbox-content video { display: block; max-width: 96vw; max-height: 92vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; box-shadow: 0 18px 70px rgba(0,0,0,.8); background: #000; }
+#lightbox-close { position: fixed; top: 16px; right: 16px; z-index: 1001; width: 42px; height: 42px; border-radius: 50%; border: 1px solid rgba(255,255,255,.35); background: rgba(20,20,20,.88); color: #fff; font-size: 22px; line-height: 1; cursor: pointer; }
+#lightbox-close:hover { background: rgba(220,60,60,.9); }
+#lightbox-caption { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: 90vw; color: #d4d4d4; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 4px #000; }
 #chat-status { padding: 0 18px 10px; font-size: 13px; color: #737373; background: #141414; }
 </style>
 </head>
@@ -146,6 +155,12 @@ body.mode-web webview.active { visibility: visible; opacity: 1; pointer-events: 
   <div class="dl-folder-row"><span id="dl-folder">Folder choose kora hoy ni</span><button class="small-btn" id="dl-pick">Folder choose</button></div>
   <label class="dl-ask-row"><input type="checkbox" id="dl-ask"> Protibar save dialog dekhao</label>
   <div id="dl-list"><div id="dl-empty">Ekhono kono download hoy ni</div></div>
+</div>
+
+<div id="lightbox" role="dialog" aria-modal="true" aria-label="Fullscreen preview">
+  <button id="lightbox-close" title="Close (Esc)" aria-label="Close">✕</button>
+  <div id="lightbox-content"></div>
+  <div id="lightbox-caption"></div>
 </div>
 <script>
 const accountListEl = document.getElementById('account-list');
@@ -1377,6 +1392,66 @@ if (ipc) {
   });
 }
 
+
+
+// ---- Fullscreen media preview (lightbox) ----
+const lightboxEl = document.getElementById('lightbox');
+const lightboxContentEl = document.getElementById('lightbox-content');
+const lightboxCaptionEl = document.getElementById('lightbox-caption');
+const lightboxCloseEl = document.getElementById('lightbox-close');
+let lightboxReturnFocus = null;
+function closeLightbox() {
+  if (!lightboxEl.classList.contains('show')) return;
+  const v = lightboxContentEl.querySelector('video');
+  if (v) { try { v.pause(); } catch (e) {} }
+  lightboxEl.classList.remove('show');
+  lightboxContentEl.innerHTML = '';
+  lightboxCaptionEl.textContent = '';
+  if (lightboxReturnFocus && lightboxReturnFocus.focus) lightboxReturnFocus.focus();
+  lightboxReturnFocus = null;
+}
+function openLightbox(sourceEl) {
+  const isVideo = sourceEl.tagName === 'VIDEO';
+  const src = sourceEl.currentSrc || sourceEl.src || (sourceEl.querySelector && sourceEl.querySelector('source') && sourceEl.querySelector('source').src) || '';
+  if (!src) return;
+  lightboxReturnFocus = document.activeElement;
+  lightboxContentEl.innerHTML = '';
+  let el;
+  if (isVideo) {
+    try { sourceEl.pause(); } catch (e) {}
+    el = document.createElement('video');
+    el.src = src;
+    el.controls = true;
+    el.autoplay = true;
+    el.playsInline = true;
+    el.preload = 'auto';
+    const startAt = Number(sourceEl.currentTime) || 0;
+    if (startAt > 0) el.addEventListener('loadedmetadata', () => { try { el.currentTime = startAt; } catch (e) {} }, { once: true });
+    el.addEventListener('canplay', () => { const pr = el.play(); if (pr && pr.catch) pr.catch(() => {}); }, { once: true });
+  } else {
+    el = document.createElement('img');
+    el.src = src;
+    el.alt = sourceEl.alt || '';
+  }
+  lightboxContentEl.appendChild(el);
+  lightboxCaptionEl.textContent = sourceEl.alt || sourceEl.title || '';
+  lightboxEl.classList.add('show');
+  lightboxCloseEl.focus();
+}
+document.addEventListener('click', (e) => {
+  const media = e.target.closest && e.target.closest('img.chat-media, video.chat-media, #attach-preview img, #attach-preview video');
+  if (!media || lightboxEl.contains(media)) return;
+  if (media.tagName === 'VIDEO') {
+    // Keep the bottom strip for the native controls, clicking the picture opens preview.
+    const r = media.getBoundingClientRect();
+    if (e.clientY > r.bottom - 42) return;
+  }
+  e.preventDefault();
+  openLightbox(media);
+});
+lightboxCloseEl.addEventListener('click', closeLightbox);
+lightboxEl.addEventListener('click', (e) => { if (e.target === lightboxEl || e.target === lightboxContentEl) closeLightbox(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLightbox(); });
 
 render();
 setMode(mode);
