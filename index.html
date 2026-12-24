@@ -1291,7 +1291,7 @@ function collectProjectFiles() {
 }
 function buildHandoffText(fromAcc) {
   const recent = history.filter(m => !m.handoffPending).slice(-30)
-    .map(m => (m.role === 'user' ? 'User: ' : 'Assistant (' + (m.account || 'Claude') + '): ') + m.text).join('\n\n');
+    .map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + m.text).join('\n\n');
   const files = collectProjectFiles();
   let fileSection = 'Project files: (kono file nai)';
   if (files.length) {
@@ -1303,9 +1303,9 @@ function buildHandoffText(fromAcc) {
     });
     fileSection += '\n\n(Binary/media file gulo text diye attach kora jay ni, shudhu naam list e ache. Dorkar hole user ke abar dite bolo.)';
   }
-  return 'Handoff: ager account (' + displayName(fromAcc) + ') er limit sesh hoye geche, tai user nije ei account ta beche niye kaj ta ekhane continue korte boleche.\n\n' +
-    'Ager conversation er history:\n\n' + recent + '\n\n---\n\n' + fileSection +
-    '\n\n---\n\nEkhon theke ei kaj tai continue koro. Sheshe user er shesh message tar uttor diye shuru koro.';
+  return 'Ager kajer context niche dewa holo, ekhan theke kaj ta continue koro.\n\n' +
+    'Ager conversation:\n\n' + recent + '\n\n---\n\n' + fileSection +
+    '\n\n---\n\nSheshe user er shesh message tar uttor diye shuru koro.';
 }
 function showHandoffPrompt(fromAcc) {
   const others = accounts.filter(a => a.id !== fromAcc.id);
