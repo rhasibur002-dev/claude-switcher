@@ -44,7 +44,7 @@ function render() {
     btn.className = 'acc-btn' + (acc.id === activeId ? ' active' : '');
     btn.innerHTML = '<span>' + acc.name + '</span>' + (accounts.length > 1 ? '<span class="del-btn">✕</span>' : '');
     btn.onclick = (e) => {
-      if (e.target.classList.contains('del-btn')) removeAccount(acc.id);
+      if (e.target.classList.contains('del-btn')) { if (confirm(acc.name + ' delete korba?')) removeAccount(acc.id); }
       else { activeId = acc.id; render(); const sb2=document.getElementById('sidebar'), fl2=document.getElementById('menu-btn-float'); sb2.classList.add('hidden'); fl2.style.display='block'; }
     };
     btn.ondblclick = () => {
